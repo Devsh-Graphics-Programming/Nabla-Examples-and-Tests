@@ -9,8 +9,7 @@ set(NBL_INCLUDE_SERACH_DIRECTORIES
 set(NBL_LIBRARIES
 	"${NBL_EXT_MITSUBA_LOADER_LIB}"
 	Nabla::ext::FullScreenTriangle
-    imguizmo
-	"${NBL_EXT_IMGUI_UI_LIB}"
+    Nabla::ext::ImGUI
 )
 set(NBL_EXAMPLE_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/io/CSceneLoader.cpp"
@@ -21,6 +20,9 @@ set(NBL_EXAMPLE_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer/present/CWindowPresenter.cpp"
 )
 nbl_create_executable_project("${NBL_EXAMPLE_SOURCES}" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}")
+
+find_package(nlohmann_json CONFIG REQUIRED)
+target_link_libraries(${EXECUTABLE_NAME} PRIVATE nlohmann_json::nlohmann_json)
 
 set(OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto-gen")
 
