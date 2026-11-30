@@ -4,7 +4,7 @@
 #include "argparse/argparse.hpp"
 #include "common.hpp"
 
-#include "../3rdparty/portable-file-dialogs/portable-file-dialogs.h"
+#include "portable-file-dialogs.h"
 #include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
 
 #ifdef NBL_BUILD_MITSUBA_LOADER

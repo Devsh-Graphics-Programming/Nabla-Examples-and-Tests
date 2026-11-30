@@ -24,3 +24,5 @@ endif()
 
 find_package(argparse CONFIG REQUIRED)
 target_link_libraries(${EXECUTABLE_NAME} PRIVATE argparse::argparse)
+find_package(portable-file-dialogs REQUIRED CONFIG)
+target_link_libraries(${EXECUTABLE_NAME} PRIVATE portable-file-dialogs::portable-file-dialogs)
