@@ -29,8 +29,7 @@ if(TARGET Nabla::ext::FullScreenTriangle AND TARGET Nabla::ext::Cameras AND TARG
 	find_package(argparse CONFIG REQUIRED)
 	find_package(blake3 CONFIG REQUIRED)
 	find_package(nlohmann_json CONFIG REQUIRED)
-	find_package(gtl CONFIG REQUIRED)
-	target_link_libraries(${EXECUTABLE_NAME} PRIVATE argparse::argparse BLAKE3::blake3 nlohmann_json::nlohmann_json gtl::gtl)
+	target_link_libraries(${EXECUTABLE_NAME} PRIVATE argparse::argparse BLAKE3::blake3 nlohmann_json::nlohmann_json)
 
 	# camera configs are read through the "app_resources" mount alias, so they must be embedded as builtins
 	file(GLOB_RECURSE APP_RESOURCE_KEYS
