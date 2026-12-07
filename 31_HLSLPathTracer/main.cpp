@@ -911,7 +911,7 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
           ImGuizmo::SetRect(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y, ImGui::GetWindowWidth(), ImGui::GetWindowHeight());
 
           const auto aspectRatio = io.DisplaySize.x / io.DisplaySize.y;
-          m_camera.setProjectionMatrix(hlsl::math::thin_lens::rhPerspectiveFovMatrix<float>(hlsl::radians(guiControlled.fov), aspectRatio, guiControlled.zNear, guiControlled.zFar));
+          m_cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix<float>(hlsl::radians(guiControlled.fov), aspectRatio, guiControlled.zNear, guiControlled.zFar);
 
           const ImGuiViewport* viewport = ImGui::GetMainViewport();
           const ImVec2 viewportPos = viewport->Pos;
@@ -1162,8 +1162,8 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
 
           ImGuizmo::SetID(0u);
 
-          imguizmoM16InOut.view = hlsl::transpose(math::linalg::promoted_mul(float32_t4x4(1.f), m_camera.getViewMatrix()));
-          imguizmoM16InOut.projection = hlsl::transpose(m_camera.getProjectionMatrix());
+          imguizmoM16InOut.view = hlsl::transpose(math::linalg::promoted_mul(float32_t4x4(1.f), hlsl::float32_t3x4(m_camera->getGimbal().getViewMatrix())));
+          imguizmoM16InOut.projection = hlsl::transpose(m_cameraProjection);
           imguizmoM16InOut.projection[1][1] *= -1.f; // https://johannesugb.github.io/gpu-programming/why-do-opengl-proj-matrices-fail-in-vulkan/	
 
           m_transformParams.editTransformDecomposition = true;
@@ -1205,9 +1205,21 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
 
       // Set Camera
       {
-        core::vectorSIMDf cameraPosition(0, 5, -10);
+        const auto cameraPosition = hlsl::float64_t3(0.0, 5.0, -10.0);
         const auto proj = hlsl::math::thin_lens::rhPerspectiveFovMatrix<float>(hlsl::radians(guiControlled.fov), WindowDimensions.x / WindowDimensions.y, guiControlled.zNear, guiControlled.zFar);
-        m_camera = Camera(cameraPosition, core::vectorSIMDf(0, 0, 0), proj);
+        m_cameraProjection = proj;
+        m_camera = core::make_smart_refctd_ptr<ext::cameras::CFPSCamera>(cameraPosition, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpRightHanded());
+        if (!m_camera->setLookAt(cameraPosition, hlsl::float64_t3(0.0, 0.0, 0.0), hlsl::float64_t3(0.0, 1.0, 0.0)))
+          return logFail("Could not initialize camera orientation!");
+        // WASD moves, the mouse looks while the left button is held
+        {
+          using namespace ext::cameras;
+          auto& binding = m_cameraController.binding;
+          binding = CCameraMouseKeyboardPresets::makeDefaultBinding(ICamera::CameraKind::FPS);
+          binding.scaleSensitivity(ECameraControlAxis::Translate, guiControlled.moveSpeed);
+          binding.scaleSensitivity(ECameraControlAxis::Rotate, guiControlled.rotateSpeed);
+          binding.setMouseMovementGate(ECameraControlAxis::Rotate, ui::EMB_LEFT_BUTTON);
+        }
       }
       m_showUI = true;
       if (m_commandLine.ciMode)
@@ -1217,8 +1229,6 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
       m_surface->recreateSwapchain();
       m_winMgr->show(m_window.get());
       m_oracle.reportBeginFrameRecord();
-      m_camera.mapKeysToArrows();
-
       // set initial rwmc settings
       resetRWMCParamsToDefaults();
       applyLateCommandLineOverrides();
@@ -1306,7 +1316,7 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
       RenderPushConstants pc;
       auto updatePathtracerPushConstants = [&]() -> void {
         // disregard surface/swapchain transformation for now
-        const float32_t4x4 viewProjectionMatrix = m_camera.getConcatenatedMatrix();
+        const float32_t4x4 viewProjectionMatrix = hlsl::math::linalg::promoted_mul(m_cameraProjection, hlsl::float32_t3x4(m_camera->getGimbal().getViewMatrix()));
         const float32_t3x4 modelMatrix = hlsl::math::linalg::identity<hlsl::float32_t3x4>();
 
         const float32_t4x4 modelViewProjectionMatrix = nbl::hlsl::math::linalg::promoted_mul(viewProjectionMatrix, modelMatrix);
@@ -1632,10 +1642,15 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
 
     inline void update()
     {
-      m_camera.setMoveSpeed(guiControlled.moveSpeed);
-      m_camera.setRotateSpeed(guiControlled.rotateSpeed);
-
-      static std::chrono::microseconds previousEventTimestamp{};
+      // the UI owns the speeds, so the binding is rebuilt from the default and scaled every frame
+      {
+        using namespace ext::cameras;
+        auto& binding = m_cameraController.binding;
+        binding = CCameraMouseKeyboardPresets::makeDefaultBinding(ICamera::CameraKind::FPS);
+        binding.scaleSensitivity(ECameraControlAxis::Translate, guiControlled.moveSpeed);
+        binding.scaleSensitivity(ECameraControlAxis::Rotate, guiControlled.rotateSpeed);
+        binding.setMouseMovementGate(ECameraControlAxis::Rotate, ui::EMB_LEFT_BUTTON);
+      }
 
       m_inputSystem->getDefaultMouse(&mouse);
       m_inputSystem->getDefaultKeyboard(&keyboard);
@@ -1657,9 +1672,10 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
       {
         std::vector<SMouseEvent> mouse{};
         std::vector<SKeyboardEvent> keyboard{};
+        std::vector<SMouseEvent> cameraMouse{};
+        std::vector<SKeyboardEvent> cameraKeyboard{};
       } capturedEvents;
 
-      m_camera.beginInputProcessing(nextPresentationTimestamp);
       {
         if (!m_commandLine.ciMode)
         {
@@ -1667,14 +1683,10 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
           mouse.consumeEvents([&](const IMouseEventChannel::range_t& events) -> void
           {
             if (!io.WantCaptureMouse)
-              m_camera.mouseProcess(events); // don't capture the events, only let camera handle them with its impl
+              capturedEvents.cameraMouse.insert(capturedEvents.cameraMouse.end(), events.begin(), events.end());
 
             for (const auto& e : events) // here capture
             {
-              if (e.timeStamp < previousEventTimestamp)
-                continue;
-
-              previousEventTimestamp = e.timeStamp;
               capturedEvents.mouse.emplace_back(e);
 
               if (e.type == nbl::ui::SMouseEvent::EET_SCROLL)
@@ -1682,16 +1694,13 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
             }
           }, m_logger.get());
         
-        keyboard.consumeEvents([&](const IKeyboardEventChannel::range_t& events) -> void
+          keyboard.consumeEvents([&](const IKeyboardEventChannel::range_t& events) -> void
           {
             if (!io.WantCaptureKeyboard)
-              m_camera.keyboardProcess(events); // don't capture the events, only let camera handle them with its impl
+              capturedEvents.cameraKeyboard.insert(capturedEvents.cameraKeyboard.end(), events.begin(), events.end());
 
             for (const auto& e : events) // here capture
             {
-              if (e.timeStamp < previousEventTimestamp)
-                continue;
-
               if (e.keyCode == ui::EKC_F12)
                 if (e.action == ui::SKeyboardEvent::ECA_RELEASED)
                   requestSceneScreenshot(getNextSceneScreenshotPath(), false);
@@ -1700,7 +1709,6 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
                 if (e.action == ui::SKeyboardEvent::ECA_RELEASED)
                   m_showUI = !m_showUI;
 
-              previousEventTimestamp = e.timeStamp;
               capturedEvents.keyboard.emplace_back(e);
             }
           }, m_logger.get());
@@ -1711,7 +1719,11 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
           keyboard.consumeEvents([&](const IKeyboardEventChannel::range_t&) -> void {}, m_logger.get());
         }
       }
-      m_camera.endInputProcessing(nextPresentationTimestamp);
+      const auto controls = m_cameraController.collect(
+        nextPresentationTimestamp,
+        capturedEvents.cameraKeyboard,
+        capturedEvents.cameraMouse);
+      m_camera->manipulate(controls);
 
       const core::SRange<const nbl::ui::SMouseEvent> mouseEvents(capturedEvents.mouse.data(), capturedEvents.mouse.data() + capturedEvents.mouse.size());
       const core::SRange<const nbl::ui::SKeyboardEvent> keyboardEvents(capturedEvents.keyboard.data(), capturedEvents.keyboard.data() + capturedEvents.keyboard.size());
@@ -2990,7 +3002,9 @@ class HLSLComputePathtracer final : public SimpleWindowedApplication, public Bui
       core::smart_refctd_ptr<IGPUDescriptorSet> descriptorSet;
     } m_ui;
 
-    Camera m_camera;
+    core::smart_refctd_ptr<ext::cameras::CFPSCamera> m_camera;
+    ext::cameras::CCameraMouseKeyboardController m_cameraController;
+    hlsl::float32_t4x4 m_cameraProjection = hlsl::float32_t4x4(1.0f);
     bool m_showUI;
     bool m_exitRequested = false;
     bool m_sceneScreenshotRequested = false;
