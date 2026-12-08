@@ -3,7 +3,7 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 #include "common.hpp"
 
-#include "../3rdparty/portable-file-dialogs/portable-file-dialogs.h"
+#include "portable-file-dialogs.h"
 #include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
 
 #ifdef NBL_BUILD_MITSUBA_LOADER

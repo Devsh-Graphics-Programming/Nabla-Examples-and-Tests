@@ -74,6 +74,9 @@ endif()
     and NblExtExamplesAPIBuiltinsInclude targets)
 ]]
 
+find_package(renderdoc REQUIRED CONFIG)
+target_link_libraries(${LIB_NAME} PRIVATE renderdoc::renderdoc_app)
+
 add_subdirectory("src/nbl/examples" EXCLUDE_FROM_ALL)
 target_link_libraries(${LIB_NAME} PUBLIC NblExtExamplesAPISPIRV)
 target_link_libraries(${LIB_NAME} PUBLIC Nabla::ext::Cameras)
