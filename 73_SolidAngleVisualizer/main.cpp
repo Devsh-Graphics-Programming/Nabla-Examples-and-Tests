@@ -306,7 +306,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             nbl::video::IDeviceMemoryBacked::SDeviceMemoryRequirements reqs = m_outputStorageBuffer->getMemoryReqs();
             reqs.memoryTypeBits &= m_physicalDevice->getHostVisibleMemoryTypeBits();
 
-            m_allocation = m_device->allocate(reqs, m_outputStorageBuffer.get(), nbl::video::IDeviceMemoryAllocation::EMAF_NONE);
+            m_allocation = m_device->allocate(reqs, { m_outputStorageBuffer.get(), nbl::video::IDeviceMemoryAllocation::EMAF_NONE });
             if (!m_allocation.isValid())
                logFail("Failed to allocate Device Memory compatible with our GPU Buffer!\n");
 
@@ -387,8 +387,9 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             { interface(); });
       }
 
-      interface.camera.mapKeysToWASD();
 #endif
+      // every app mode renders through the camera
+      interface.resetCamera(interface.cameraIntialPosition, interface.cameraInitialTarget);
 
 #if APP_MODE == APP_MODE_NSIGHT_BENCHMARKS
       // The actual one-shot runs from inside the first renderFrame() so NSight's Shader Profiler has
@@ -558,8 +559,8 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             cb->beginDebugMarker("Draw Rays visualization");
             // draw scene
             {
-               float32_t4x4       viewProj = *reinterpret_cast<const float32_t4x4*>(&interface.camera.getConcatenatedMatrix());
-               float32_t3x4       view     = *reinterpret_cast<const float32_t3x4*>(&interface.camera.getViewMatrix());
+               float32_t4x4       viewProj = interface.getViewProjMatrix();
+               float32_t3x4       view     = interface.getViewMatrix();
                PushConstantRayVis pc {
                   .viewProjMatrix = viewProj,
                   .viewMatrix     = view,
@@ -580,14 +581,8 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          {
             cb->beginDebugMarker("Main Scene Frame");
 
-            float32_t3x4 viewMatrix;
-            float32_t4x4 viewProjMatrix;
-            // TODO: get rid of legacy matrices
-            {
-               const auto& camera = interface.camera;
-               memcpy(&viewMatrix, &camera.getViewMatrix(), sizeof(viewMatrix));
-               memcpy(&viewProjMatrix, &camera.getConcatenatedMatrix(), sizeof(viewProjMatrix));
-            }
+            const float32_t3x4 viewMatrix     = interface.getViewMatrix();
+            const float32_t4x4 viewProjMatrix = interface.getViewProjMatrix();
             const auto viewParams = CSimpleDebugRenderer::SViewParams(viewMatrix, viewProjMatrix);
 
             // tear down scene every frame
@@ -712,9 +707,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
    private:
    inline void update(const std::chrono::microseconds nextPresentationTimestamp)
    {
-      auto& camera = interface.camera;
-      camera.setMoveSpeed(interface.moveSpeed);
-      camera.setRotateSpeed(interface.rotateSpeed);
+      interface.rebuildCameraBinding();
 
       m_inputSystem->getDefaultMouse(&mouse);
       m_inputSystem->getDefaultKeyboard(&keyboard);
@@ -723,30 +716,18 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
       {
          std::vector<SMouseEvent>    mouse {};
          std::vector<SKeyboardEvent> keyboard {};
+         std::vector<SMouseEvent>    cameraMouse {};
+         std::vector<SKeyboardEvent> cameraKeyboard {};
       } uiEvents;
 
-      // TODO: should be a member really
-      static std::chrono::microseconds previousEventTimestamp {};
-
-      // I think begin/end should always be called on camera, just events shouldn't be fed, why?
-      // If you stop begin/end, whatever keys were up/down get their up/down values frozen leading to
-      // `perActionDt` becoming obnoxiously large the first time the even processing resumes due to
-      // `timeDiff` being computed since `lastVirtualUpTimeStamp`
-      camera.beginInputProcessing(nextPresentationTimestamp);
       {
          mouse.consumeEvents([&](const IMouseEventChannel::range_t& events) -> void
             {
 					if (interface.move)
-						camera.mouseProcess(events); // don't capture the events, only let camera handle them with its impl
-					else
-						camera.mouseKeysUp();
+						uiEvents.cameraMouse.insert(uiEvents.cameraMouse.end(), events.begin(), events.end());
 
 					for (const auto& e : events) // here capture
 					{
-						if (e.timeStamp < previousEventTimestamp)
-							continue;
-
-						previousEventTimestamp = e.timeStamp;
 						uiEvents.mouse.emplace_back(e);
 
 						//if (e.type == nbl::ui::SMouseEvent::EET_SCROLL && m_renderer)
@@ -759,19 +740,19 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          keyboard.consumeEvents([&](const IKeyboardEventChannel::range_t& events) -> void
             {
 					if (interface.move)
-						camera.keyboardProcess(events); // don't capture the events, only let camera handle them with its impl
+						uiEvents.cameraKeyboard.insert(uiEvents.cameraKeyboard.end(), events.begin(), events.end());
 
 					for (const auto& e : events) // here capture
-					{
-						if (e.timeStamp < previousEventTimestamp)
-							continue;
-
-						previousEventTimestamp = e.timeStamp;
 						uiEvents.keyboard.emplace_back(e);
-					} },
+					},
             m_logger.get());
       }
-      camera.endInputProcessing(nextPresentationTimestamp);
+      // while the camera is frozen nothing feeds the controller, so forget held keys and buttons instead of letting
+      // them integrate a stale hold when movement resumes
+      if (interface.move)
+         interface.camera->manipulate(interface.cameraController.collect(nextPresentationTimestamp, uiEvents.cameraKeyboard, uiEvents.cameraMouse));
+      else
+         interface.cameraController.reset();
 
       const auto cursorPosition = m_window->getCursorControl()->getPosition();
 
@@ -797,7 +778,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             .mipLevels                              = 1,
             .arrayLayers                            = 1,
             .usage                                  = IGPUImage::EUF_RENDER_ATTACHMENT_BIT | IGPUImage::EUF_SAMPLED_BIT}});
-         if (!m_device->allocate(image->getMemoryReqs(), image.get()).isValid())
+         if (!m_device->allocate(image->getMemoryReqs(), { image.get() }).isValid())
             return nullptr;
          IGPUImageView::SCreationParams params = {
             .image    = std::move(image),
@@ -927,7 +908,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          ImGuiIO& io = ImGui::GetIO();
 
          // TODO: why is this a lambda and not just an assignment in a scope ?
-         camera.setProjectionMatrix([&]()
+         cameraProjection = ([&]()
             {
                hlsl::float32_t4x4 projection;
 
@@ -948,6 +929,12 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
 
                return projection;
             }());
+         // the view convention follows the projection's handedness, keep the pose across a flip
+         if (cameraLH != isLH)
+         {
+            const auto position = camera->getGimbal().getPosition();
+            resetCamera(position, position + camera->getBasis().forward);
+         }
 
          ImGuizmo::SetOrthographic(!isPerspective);
          ImGuizmo::BeginFrame();
@@ -1032,13 +1019,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          ImGui::SliderFloat("zFar", &zFar, 110.f, 10000.f);
 
          if (firstFrame)
-         {
-            camera.setPosition(cameraIntialPosition);
-            camera.setTarget(cameraInitialTarget);
-            camera.setUpVector(cameraInitialUp);
-
-            camera.recomputeViewMatrix();
-         }
+            resetCamera(cameraIntialPosition, cameraInitialTarget);
          firstFrame = false;
 
          ImGui::Text("X: %f Y: %f", io.MousePos.x, io.MousePos.y);
@@ -1115,12 +1096,10 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
 
             ImGuizmo::SetID(0u);
 
-            // TODO: camera will return hlsl::float32_tMxN
-            auto view             = camera.getViewMatrix();
+            const auto view       = getViewMatrix();
             imguizmoM16InOut.view = hlsl::transpose(hlsl::math::linalg::promote_affine<4, 4>(view));
 
-            // TODO: camera will return hlsl::float32_tMxN
-            imguizmoM16InOut.projection = hlsl::transpose(camera.getProjectionMatrix());
+            imguizmoM16InOut.projection = hlsl::transpose(cameraProjection);
 
             if (flipGizmoY) // note we allow to flip gizmo just to match our coordinates
                imguizmoM16InOut.projection[1][1] *= -1.f; // https://johannesugb.github.io/gpu-programming/why-do-opengl-proj-matrices-fail-in-vulkan/
@@ -1526,8 +1505,9 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             }
 
             addMatrixTable("Model Matrix", "ModelMatrixTable", 4, 4, &m_OBBModelMatrix[0][0]);
-            addMatrixTable("Camera View Matrix", "ViewMatrixTable", 3, 4, &camera.getViewMatrix()[0].x);
-            addMatrixTable("Camera View Projection Matrix", "ViewProjectionMatrixTable", 4, 4, &camera.getProjectionMatrix()[0].x, false);
+            const float32_t3x4 viewForTable = getViewMatrix();
+            addMatrixTable("Camera View Matrix", "ViewMatrixTable", 3, 4, &viewForTable[0].x);
+            addMatrixTable("Camera View Projection Matrix", "ViewProjectionMatrixTable", 4, 4, &cameraProjection[0].x, false);
 
             ImGui::End();
          }
@@ -1613,7 +1593,41 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
       };
       SubAllocatedDescriptorSet::value_type renderColorViewDescIndices[E_RENDER_VIEWS::Count] = {SubAllocatedDescriptorSet::invalid_value, SubAllocatedDescriptorSet::invalid_value};
       //
-      Camera camera = Camera(cameraIntialPosition, cameraInitialTarget, {}, 1, 1, nbl::core::vectorSIMDf(0.0f, 0.0f, 1.0f));
+      smart_refctd_ptr<ext::cameras::CFPSCamera>   camera;
+      ext::cameras::CCameraMouseKeyboardController cameraController;
+      float32_t4x4                                 cameraProjection = float32_t4x4(1.f);
+      bool                                         cameraLH         = true;
+
+      // +Z up. The frame's handedness has to match the projection's (lhPerspective looks along +Z of view space,
+      // rhPerspective along -Z), so the camera is rebuilt whenever isLH flips.
+      void resetCamera(const hlsl::float64_t3& position, const hlsl::float64_t3& target)
+      {
+         using namespace ext::cameras;
+         SWorldFrame frame;
+         SWorldFrame::tryMake(cameraInitialUp, hlsl::float64_t3(0.0, 1.0, 0.0), isLH ? ECameraHandedness::LeftHanded : ECameraHandedness::RightHanded, frame);
+         camera = make_smart_refctd_ptr<CFPSCamera>(position, hlsl::math::quaternion<hlsl::float64_t>::identity(), frame);
+         camera->setLookAt(position, target, cameraInitialUp);
+         cameraLH = isLH;
+         cameraController.reset();
+      }
+
+      float32_t3x4 getViewMatrix() { return float32_t3x4(camera->getGimbal().getViewMatrix()); }
+      float32_t4x4 getViewProjMatrix() { return hlsl::math::linalg::promoted_mul(cameraProjection, getViewMatrix()); }
+
+      // WASD moves, E/Q fly up and down, the mouse looks while the left button is held; rebuilt from the default every
+      // frame so the speed sliders never compound
+      void rebuildCameraBinding()
+      {
+         using namespace ext::cameras;
+         auto& binding                                       = cameraController.binding;
+         binding                                             = CCameraMouseKeyboardPresets::makeDefaultBinding(ICamera::CameraKind::FPS);
+         binding[ECameraControlAxis::TranslateY].positiveKey = ui::EKC_E;
+         binding[ECameraControlAxis::TranslateY].negativeKey = ui::EKC_Q;
+         binding[ECameraControlAxis::TranslateY].keyRate     = CCameraMouseKeyboardPresets::SDefaults::KeyboardLengthRate;
+         binding.scaleSensitivity(ECameraControlAxis::Translate, moveSpeed);
+         binding.scaleSensitivity(ECameraControlAxis::Rotate, rotateSpeed);
+         binding.setMouseMovementGate(ECameraControlAxis::Rotate, ui::EMB_LEFT_BUTTON);
+      }
       // mutables
       struct TRS // Source of truth
       {
@@ -1635,9 +1649,9 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
       TransformReturnInfo    mainViewTransformReturnInfo;
       TransformReturnInfo    solidAngleViewTransformReturnInfo;
 
-      const static inline core::vectorSIMDf cameraIntialPosition {-3.0f, 6.0f, 3.0f};
-      const static inline core::vectorSIMDf cameraInitialTarget {0.f, 0.0f, 3.f};
-      const static inline core::vectorSIMDf cameraInitialUp {0.f, 0.f, 1.f};
+      const static inline hlsl::float64_t3 cameraIntialPosition {-3.0, 6.0, 3.0};
+      const static inline hlsl::float64_t3 cameraInitialTarget {0.0, 0.0, 3.0};
+      const static inline hlsl::float64_t3 cameraInitialUp {0.0, 0.0, 1.0};
 
       float fov = 90.f, zNear = 0.1f, zFar = 10000.f, moveSpeed = 1.f, rotateSpeed = 1.f;
       float viewWidth = 10.f;
@@ -1755,7 +1769,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
 
                nbl::video::IDeviceMemoryBacked::SDeviceMemoryRequirements reqs = dummyBuff->getMemoryReqs();
 
-               m_allocation = base.m_device->allocate(reqs, dummyBuff.get(), nbl::video::IDeviceMemoryAllocation::EMAF_NONE);
+               m_allocation = base.m_device->allocate(reqs, { dummyBuff.get(), nbl::video::IDeviceMemoryAllocation::EMAF_NONE });
                if (!m_allocation.isValid())
                   base.logFail("Failed to allocate Device Memory compatible with our GPU Buffer!\n");
 

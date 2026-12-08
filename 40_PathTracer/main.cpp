@@ -12,7 +12,9 @@
 #include "gui/CUIManager.h"
 #include "nbl/ui/ICursorControl.h"
 
-#include "nbl/examples/cameras/CCamera.hpp"
+#include "nbl/ext/Cameras/CCameraMouseKeyboardController.hpp"
+#include "nbl/ext/Cameras/CCameraMouseKeyboardPresets.hpp"
+#include "nbl/ext/Cameras/CFPSCamera.hpp"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/ext/ScreenShot/ScreenShot.h"
 
@@ -498,7 +500,12 @@ public:
                   m_pendingSession = std::move(newSession);
                m_restartAccumOnNextFrame = true;
             },
-            .onCameraMoveSpeedChanged              = [this](float moveSpeed) { m_camera.setMoveSpeed(moveSpeed); },
+            .onCameraMoveSpeedChanged =
+               [this](float moveSpeed)
+            {
+               m_cameraMoveSpeed = moveSpeed;
+               rebuildCameraBinding();
+            },
             .onProbeChanged =
                [this](float px, float py, float pz, float nx, float ny, float nz)
             {
@@ -1010,18 +1017,21 @@ public:
          if (session)
          {
             SSensorDynamics dyn = session->getActiveResources().currentSensorState;
-            // True inverse of an orthonormal-rotation+translation 3x4 affine: (R^T, -R^T t).
-            // nbl::math::linalg::pseudoInverse3x4 leaves the 3x3 part as R rather than R^T (the
-            // double-transpose cancels out), so the path tracer would read a wrong column-2 and
-            // produce orientation-dependent roll. Roll it ourselves.
-            const auto&  V = m_camera.getViewMatrix();
-            float32_t3x4 invView;
-            for (int i = 0; i < 3; ++i)
-               for (int j = 0; j < 3; ++j)
-                  invView[i][j] = V[j][i];
-            for (int i = 0; i < 3; ++i)
-               invView[i][3] = -(invView[i][0] * V[0][3] + invView[i][1] * V[1][3] + invView[i][2] * V[2][3]);
-            dyn.invView = invView;
+            if (m_camera)
+            {
+               // True inverse of an orthonormal-rotation+translation 3x4 affine: (R^T, -R^T t).
+               // nbl::math::linalg::pseudoInverse3x4 leaves the 3x3 part as R rather than R^T (the
+               // double-transpose cancels out), so the path tracer would read a wrong column-2 and
+               // produce orientation-dependent roll. Roll it ourselves.
+               const float32_t3x4 V = float32_t3x4(m_camera->getGimbal().getViewMatrix());
+               float32_t3x4       invView;
+               for (int i = 0; i < 3; ++i)
+                  for (int j = 0; j < 3; ++j)
+                     invView[i][j] = V[j][i];
+               for (int i = 0; i < 3; ++i)
+                  invView[i][3] = -(invView[i][0] * V[0][3] + invView[i][1] * V[1][3] + invView[i][2] * V[2][3]);
+               dyn.invView = invView;
+            }
             // Max path depth is app-driven like the camera: lazily seed from the
             // session, then apply our copy every frame so a GUI change shows up as a
             // prev->cur delta in update() and restarts accumulation.
@@ -1092,46 +1102,37 @@ public:
       {
          std::vector<SMouseEvent>    mouse {};
          std::vector<SKeyboardEvent> keyboard {};
+         std::vector<SMouseEvent>    cameraMouse {};
+         std::vector<SKeyboardEvent> cameraKeyboard {};
       } capturedEvents;
 
       const ImGuiIO& io                 = ImGui::GetIO();
       const bool     imguiTakesMouse    = io.WantCaptureMouse;
       const bool     imguiTakesKeyboard = io.WantCaptureKeyboard;
 
-      const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch());
-      m_camera.beginInputProcessing(now);
-
-      static std::chrono::microseconds previousEventTimestamp {};
       m_mouse.consumeEvents(
          [&](const IMouseEventChannel::range_t& events) -> void
          {
             for (const auto& e : events)
-            {
-               if (e.timeStamp < previousEventTimestamp)
-                  continue;
-               previousEventTimestamp = e.timeStamp;
                capturedEvents.mouse.emplace_back(e);
-            }
             if (!imguiTakesMouse)
-               m_camera.mouseProcess(events);
+               capturedEvents.cameraMouse.insert(capturedEvents.cameraMouse.end(), events.begin(), events.end());
          },
          m_logger.get());
       m_keyboard.consumeEvents(
          [&](const IKeyboardEventChannel::range_t& events) -> void
          {
             for (const auto& e : events)
-            {
-               if (e.timeStamp < previousEventTimestamp)
-                  continue;
-               previousEventTimestamp = e.timeStamp;
                capturedEvents.keyboard.emplace_back(e);
-            }
             if (!imguiTakesKeyboard)
-               m_camera.keyboardProcess(events);
+               capturedEvents.cameraKeyboard.insert(capturedEvents.cameraKeyboard.end(), events.begin(), events.end());
          },
          m_logger.get());
 
-      m_camera.endInputProcessing(now);
+      const auto now      = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch());
+      const auto controls = m_cameraController.collect(now, capturedEvents.cameraKeyboard, capturedEvents.cameraMouse);
+      if (m_camera)
+         m_camera->manipulate(controls);
 
       if (m_uiManager)
       {
@@ -1192,7 +1193,25 @@ private:
    smart_refctd_ptr<gui::CUIManager> m_uiManager;
 
    // Free-fly camera. Reset on every scene/sensor change.
-   Camera m_camera;
+   smart_refctd_ptr<ext::cameras::CFPSCamera>   m_camera;
+   ext::cameras::CCameraMouseKeyboardController m_cameraController;
+   float                                        m_cameraMoveSpeed   = 1.f;
+   float                                        m_cameraRotateSpeed = 1.f;
+
+   // WASD moves, E/Q fly up and down, the mouse looks while the left button is held. The default binding is rebuilt
+   // and scaled on every speed change so scaling never compounds; a scale of 1 matches the rates of the old camera.
+   void rebuildCameraBinding()
+   {
+      using namespace ext::cameras;
+      auto& binding                                  = m_cameraController.binding;
+      binding                                        = CCameraMouseKeyboardPresets::makeDefaultBinding(ICamera::CameraKind::FPS);
+      binding[ECameraControlAxis::TranslateY].positiveKey = ui::EKC_E;
+      binding[ECameraControlAxis::TranslateY].negativeKey = ui::EKC_Q;
+      binding[ECameraControlAxis::TranslateY].keyRate     = CCameraMouseKeyboardPresets::SDefaults::KeyboardLengthRate;
+      binding.scaleSensitivity(ECameraControlAxis::Translate, m_cameraMoveSpeed);
+      binding.scaleSensitivity(ECameraControlAxis::Rotate, m_cameraRotateSpeed);
+      binding.setMouseMovementGate(ECameraControlAxis::Rotate, ui::EMB_LEFT_BUTTON);
+   }
 
    // App-driven max path depth (number of bounces), applied into the dynamics every
    // frame like the camera. 0 = re-seed from the active session's scene default.
@@ -1202,7 +1221,7 @@ private:
 
    void pushGizmoCameraMatrices()
    {
-      if (!m_uiManager)
+      if (!m_uiManager || !m_camera)
          return;
       // ImGui's main viewport size matches the window size.
       const ImGuiViewport* vp     = ImGui::GetMainViewport();
@@ -1220,9 +1239,10 @@ private:
 
       // Right-handed look-at from the camera pose (right = forward x up), written column-major.
       using vec3          = nbl::hlsl::float32_t3;
-      const vec3 pos      = nbl::core::convertToHLSLVector(m_camera.getPosition()).xyz;
-      const vec3 fwd      = nbl::hlsl::normalize(nbl::core::convertToHLSLVector(m_camera.getTarget()).xyz - pos);
-      const vec3 up0      = nbl::core::convertToHLSLVector(m_camera.getUpVector()).xyz;
+      const auto basis    = m_camera->getBasis();
+      const vec3 pos      = vec3(m_camera->getGimbal().getPosition());
+      const vec3 fwd      = nbl::hlsl::normalize(vec3(basis.forward));
+      const vec3 up0      = vec3(basis.up);
       const vec3 right    = nbl::hlsl::normalize(nbl::hlsl::cross(fwd, up0));
       const vec3 up       = nbl::hlsl::cross(right, fwd);
       float      view[16] = {
@@ -1259,19 +1279,20 @@ private:
       const auto sensors = m_currentScene->getSensors();
       if (sensorIdx >= sensors.size())
          return;
-      const auto&        s    = sensors[sensorIdx];
-      const auto&        absT = s.mutableDefaults.absoluteTransform;
-      const vectorSIMDf  pos(absT[0][3], absT[1][3], absT[2][3]);
-      const vectorSIMDf  fwd(-absT[0][2], -absT[1][2], -absT[2][2]);
-      const vectorSIMDf  target = pos + fwd;
-      const vectorSIMDf  upHint(0.f, 1.f, 0.f);
-      const float32_t4x4 proj        = math::linalg::diagonal<float32_t4x4>(1.f);
-      const float        moveSpeed   = s.dynamicDefaults.moveSpeed * 0.005f;
-      const float        rotateSpeed = nbl::hlsl::isnan(s.dynamicDefaults.rotateSpeed) ? 1.f : s.dynamicDefaults.rotateSpeed;
-      m_camera                       = Camera(pos, target, proj, moveSpeed, rotateSpeed, upHint, upHint);
-      m_camera.mapKeysToWASD();
+      const auto&            s    = sensors[sensorIdx];
+      const auto&            absT = s.mutableDefaults.absoluteTransform;
+      const hlsl::float64_t3 pos(absT[0][3], absT[1][3], absT[2][3]);
+      const hlsl::float64_t3 fwd(-absT[0][2], -absT[1][2], -absT[2][2]);
+      m_cameraMoveSpeed   = s.dynamicDefaults.moveSpeed * 0.005f;
+      m_cameraRotateSpeed = nbl::hlsl::isnan(s.dynamicDefaults.rotateSpeed) ? 1.f : s.dynamicDefaults.rotateSpeed;
+      m_camera            = make_smart_refctd_ptr<ext::cameras::CFPSCamera>(pos, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpRightHanded());
+      // +Y up; a sensor looking straight up or down falls back to +Z
+      if (!m_camera->setLookAt(pos, pos + fwd, hlsl::float64_t3(0.0, 1.0, 0.0)) && !m_camera->setLookAt(pos, pos + fwd, hlsl::float64_t3(0.0, 0.0, 1.0)))
+         m_logger->log("Could not aim the camera along sensor %zu's view direction", ILogger::ELL_ERROR, sensorIdx);
+      m_cameraController.reset();
+      rebuildCameraBinding();
       if (m_uiManager)
-         m_uiManager->getSceneWindow().setCameraMoveSpeed(moveSpeed);
+         m_uiManager->getSceneWindow().setCameraMoveSpeed(m_cameraMoveSpeed);
    }
 };
 NBL_MAIN_FUNC(PathTracingApp)

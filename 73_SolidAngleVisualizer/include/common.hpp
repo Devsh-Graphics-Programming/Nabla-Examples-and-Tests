@@ -3,6 +3,9 @@
 
 
 #include "nbl/examples/examples.hpp"
+#include "nbl/ext/Cameras/CCameraMouseKeyboardController.hpp"
+#include "nbl/ext/Cameras/CCameraMouseKeyboardPresets.hpp"
+#include "nbl/ext/Cameras/CFPSCamera.hpp"
 
 // the example's headers
 #include "transform.hpp"
