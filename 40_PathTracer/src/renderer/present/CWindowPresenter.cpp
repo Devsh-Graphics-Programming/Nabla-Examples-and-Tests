@@ -61,15 +61,12 @@ smart_refctd_ptr<CWindowPresenter> CWindowPresenter::create(SCreationParams&& _p
 
 	{
 		const auto& primDpyInfo = params.winMgr->getPrimaryDisplayInfo();
-		// subtract window border/decoration elements
-		params.maxResolution = hlsl::max<int32_t2>(int32_t2(primDpyInfo.resX,primDpyInfo.resY)-int32_t2(32,32),int32_t2(0,0));
-		// we add an additional constraint that any dimension of maxResolution cannot be less than any dimension of minResolution
-		// e.g. max resolution Height cannot be less than min resolution width 
-		if (hlsl::any(hlsl::less<uint16_t4>()(params.maxResolution.xxyy,params.minResolution.xyxy)))
+		params.maxResolution = hlsl::max<int32_t2>(int32_t2(primDpyInfo.resX,primDpyInfo.resY),int32_t2(0,0));
+		if (hlsl::any(hlsl::less<uint16_t2>()(params.maxResolution,params.minResolution)))
 		{
 			params.logger.log(
-				"`CWindowPresenter::create` desktop resolution must allow for at least a %d x %d window!",
-				ILogger::ELL_ERROR,params.minResolution.x,params.minResolution.y
+				"`CWindowPresenter::create` desktop resolution %d x %d must allow for at least a %d x %d window!",
+				ILogger::ELL_ERROR,params.maxResolution.x,params.maxResolution.y,params.minResolution.x,params.minResolution.y
 			);
 			return nullptr;
 		}
@@ -125,6 +122,13 @@ bool CWindowPresenter::init_impl(CRenderer* renderer)
 		{
 			logger.log("Could not choose a Surface Format for the Swapchain!",ILogger::ELL_ERROR);
 			return false;
+		}
+		{
+			const auto availablePresentModes = tmp->getAvailablePresentModesForPhysicalDevice(device->getPhysicalDevice());
+			if (availablePresentModes.hasFlags(ISurface::EPM_IMMEDIATE))
+				swapchainParams.sharedParams.presentMode = ISurface::EPM_IMMEDIATE;
+			else if (availablePresentModes.hasFlags(ISurface::EPM_MAILBOX))
+				swapchainParams.sharedParams.presentMode = ISurface::EPM_MAILBOX;
 		}
 
 		auto scResources = std::make_unique<CDefaultSwapchainFramebuffers>(device,swapchainParams.surfaceFormat.format,Dependencies,IGPURenderpass::LOAD_OP::DONT_CARE);
@@ -238,7 +242,7 @@ auto CWindowPresenter::acquire_impl(const CSession* session, ISemaphore::SWaitIn
 		winMgr->show(window);
 
 	m_pushConstants.layer = 0; // TODO: cubemaps and RWMC debug
-	m_pushConstants.imageIndex = uint8_t(SensorDSBindings::SampledImageIndex::RWMCCascades);
+	m_pushConstants.imageIndex = m_selectedImageIndex;
 
 	auto acquireResult = m_construction.surface->acquireNextImage();
 	*p_currentImageAcquire = {.semaphore=acquireResult.semaphore,.value=acquireResult.acquireCount};

@@ -1,3 +1,8 @@
+#ifndef _NBL_THIS_EXAMPLE_APP_PATHTRACE_COMMON_HLSL_INCLUDED_
+#define _NBL_THIS_EXAMPLE_APP_PATHTRACE_COMMON_HLSL_INCLUDED_
+
+#include "renderer/shaders/pt_config.hlsl"
+
 #include "renderer/shaders/pathtrace/common.hlsl"
 
 #include "nbl/builtin/hlsl/spirv_intrinsics/raytracing.hlsl"
@@ -217,30 +222,52 @@ vector<T,N> correctSNorm10WhenStoringToUnorm(const vector<T,N> input)
 using scramble_state_t = hlsl::Xoroshiro64Star;
 using randgen_t = hlsl::examples::KeyedQuantizedSequence<scramble_state_t>;
 
+// resumes a stored scramble state
+inline randgen_t createRandgen(const uint32_t2 scrambleState)
+{
+	randgen_t randgen;
+	randgen.pSampleBuffer = gScene.init.pSampleSequence;
+	randgen.rng = scramble_state_t::construct(scrambleState);
+	randgen.sequenceSamplesLog2 = gScene.init.sequenceSamplesLog2; // TODO: make this compile time constant - Spec Constant?
+	return randgen;
+}
+// a pixel's sequence, scrambled by its key
+inline randgen_t createPixelRandgen(const uint16_t2 coord)
+{
+	// TODO: experiment with storing every dimension scramble in the texture to not pollute the ray payload
+	// TODO: experiment with truncating the sequence to a fixed number of dimensions, and using the scramble, sampleIndex and rank keys as xoroshiro64 seed and use simple RNG for last dimensions
+	return createRandgen(gScrambleKey[uint16_t3(coord & uint16_t(511), 0)]);
+}
+// the first sequence dimension triplet a bounce at this depth draws, after the primary ray's
+inline uint16_t bounceSequenceDim(const uint32_t depth) { return _static_cast<uint16_t>((depth - 1u) * RandDimTriplesPerDepth + PrimaryRayRandTripletsUsed); }
+
+// self-intersection offset along the normal, scaled to the larger of the hit's and the ray origin's magnitude
+inline float32_t selfIntersectionOffset(const float32_t3 hitPos, const float32_t3 rayOrigin)
+{
+	// TODO: should probably also take `tMax` of found hit into account
+	const float32_t3 originMagnitude = hlsl::max(hlsl::abs(hitPos), hlsl::abs(rayOrigin));
+	return hlsl::max(hlsl::max(hlsl::exp2(8.f), originMagnitude.x), hlsl::max(originMagnitude.y, originMagnitude.z)) * hlsl::exp2(-20.f);
+}
+
 // sample count incrementing function
 struct SPixelSamplingInfo
 {
 	randgen_t randgen;
 	float32_t rcpNewSampleCount;
-	uint16_t newSampleCount;
-	uint16_t firstSample;
+	uint32_t newSampleCount;
+	uint32_t firstSample;
 };
-SPixelSamplingInfo advanceSampleCount(const uint16_t3 coord, const uint16_t newSamplesThisPixel, const uint16_t dontClear, const uint16_t maxSamples)
+SPixelSamplingInfo advanceSampleCount(const uint16_t3 coord, const uint16_t newSamplesThisPixel, const uint16_t dontClear, const uint32_t maxSamples)
 {
 	SPixelSamplingInfo retval;
-	// 
-    const uint16_t oldSampleCount = _static_cast<uint16_t>(gSampleCount[coord]);
-	retval.firstSample = oldSampleCount*dontClear;
-	// setup randgen
-	{
-		retval.randgen.pSampleBuffer = gScene.init.pSampleSequence;
-		// TODO: experiment with storing every dimension scramble in the texture to not pollute the ray payload
-        // TODO: experiment with truncating the sequence to a fixed number of dimensions, and using the scramble, sampleIndex and rank keys as xoroshiro64 seed and use simple RNG for last dimensions
-		retval.randgen.rng = scramble_state_t::construct(gScrambleKey[uint16_t3(coord.xy & uint16_t(511), 0)]);
-		retval.randgen.sequenceSamplesLog2 = gScene.init.sequenceSamplesLog2; // TODO: make this compile time constant - Spec Constant?
-	}
 	//
-	retval.newSampleCount = hlsl::min(retval.firstSample+newSamplesThisPixel,maxSamples);
+    const uint32_t oldSampleCount = gSampleCount[coord];
+	retval.firstSample = oldSampleCount*dontClear;
+	retval.randgen = createPixelRandgen(coord.xy);
+	//
+	// Clamp to >= firstSample so lowering maxSamples below the already-accumulated
+	// count can't underflow samplesThisFrame (which would spin the per-sample loop until TDR).
+	retval.newSampleCount = hlsl::max(retval.firstSample, hlsl::min(retval.firstSample+newSamplesThisPixel,maxSamples));
     if (retval.newSampleCount!=oldSampleCount) // whether this pays off depends on ratio of pixels with 0 spp in a dispatch
     	gSampleCount[coord] = retval.newSampleCount;
 	// handle overflow properly
@@ -263,7 +290,8 @@ struct SPrimaryRay
     float32_t tMin;
 };
 
-SPrimaryRay genPrimaryRay(const SSensorDynamics sensor, const float32_t2 pixelSizeNDC, const float32_t2 ndc, const float16_t2 xi)
+// launchSizeZ parameter instead of spirv::LaunchSizeKHR so compute (wavefront regen) can call it too
+SPrimaryRay genPrimaryRay(const SSensorDynamics sensor, const float32_t2 pixelSizeNDC, const float32_t2 ndc, const float16_t2 xi, const uint32_t launchSizeZ)
 {
     using namespace nbl::hlsl;
 
@@ -284,11 +312,11 @@ SPrimaryRay genPrimaryRay(const SSensorDynamics sensor, const float32_t2 pixelSi
     {
         retval.ray.origin = hlsl::transpose(sensor.invView)[3];
         float32_t3 viewDir;
-        if (spirv::LaunchSizeKHR.z != 6u)
+        if (launchSizeZ != 6u)
             viewDir = float32_t3(hlsl::mul(sensor.ndcToRay, adjNDC), -1.0);
         else
         {
-            // TODO: handle cubemap cameras 
+            // TODO: handle cubemap cameras
         }
         viewDir = hlsl::normalize(viewDir);
         retval.tMin = sensor.nearClip / hlsl::abs(viewDir.z);
@@ -367,6 +395,13 @@ struct SAOVThroughputs
 
 using spectral_t = float32_t3;
 
+// Surface diffuse reflectance, single source for raygen's BSDF-continuation throughput and NEE direct
+// tinting (megakernel AND wavefront NEE compute must apply the SAME albedo or they diverge).
+// TODO: comes from the material system later.
+float32_t3 surfaceAlbedo() { return float32_t3(0.8, 0.7, 0.5); }
+// a sampled BxDF direction below this weight ends the path
+NBL_CONSTEXPR_STATIC_INLINE float32_t MinBxDFWeight = 0.00000001f;
+
 
 struct SArbitraryOutputValues
 {
@@ -410,7 +445,7 @@ struct SArbitraryOutputValues
     // To follow through 2 or more reflections we'd need to multiply these 3x3 matrices together along the ray like so
     // `(I - 2 n_0 n_0^T) (I - 2 n_1 n_1^T) = I + 4 n_0 (n_0^T n_1) n_1^T - 2 (n_0 n_0^T + n_1 n_1^T)`
     // Theoretically because every series of reflections is just one reflection and a rotation, it could be possible to store this in 3 floats, due to the properties of SO(3)
-    // "The orthogonal group, consisting of all proper and improper rotations, is generated by reflections. Every proper rotation is the composition of two reflections, a special case of the Cartan–Dieudonné theorem."
+    // "The orthogonal group, consisting of all proper and improper rotations, is generated by reflections. Every proper rotation is the composition of two reflections, a special case of the Cartanï¿½Dieudonnï¿½ theorem."
     // I'm not sure how we could extend that for refractions but probably a similar form is possible  - virtual object corresponding under transmission to what's seen under refraction.
     // The question is.. is it worth it? Do er really need objects warped by in a labyrynth of wonky mirrors to have warped normals? Or a ceiling reflected in a choppy swimming pool to inherit the pool's wave normals ?
     // NO because this is an input to a denoiser to stop it blurring lighting across surfaces oriented in different directions! Doesn't matter what the reflection and refraction normals are as long as they're consistent.
@@ -420,39 +455,34 @@ struct SArbitraryOutputValues
     //float16_t3or4 motion;
 };
 
+// the world-space unit normal of an object-space triangle, normalMatrix is the inverse transpose of object-to-world
+inline float32_t3 geometricNormalFromVertices(const float32_t3 v0, const float32_t3 v1, const float32_t3 v2, const float32_t3x3 normalMatrix)
+{
+    // Do diffs in high precision, edges can be very long and dot products can easily overflow 64k max float16_t value and normalizing one extra time makes no sense
+    const float32_t3 geometricNormal = hlsl::cross(v1-v0,v2-v0);
+    // Scales can be absolutely huge, we'd need special per-instance pre-scaled 3x3 matrices and also guarantee `geometricNormal` isn't huge
+    // this would require a normalization before the matrix multiplication, making everything slower
+    // normalization also needs to be done in full floats because length squared can easily be over 64k
+    return hlsl::normalize(hlsl::mul(normalMatrix,geometricNormal));
+}
+
 // only callable from closestHit
 inline float32_t3 reconstructGeometricNormal()
 {
     using namespace nbl::hlsl;
 
-    // Do diffs in high precision, edges can be very long and dot products can easily overflow 64k max float16_t value and normalizing one extra time makes no sense
-    const float32_t3 geometricNormal = hlsl::cross(
-        spirv::HitTriangleVertexPositionsKHR[1]-spirv::HitTriangleVertexPositionsKHR[0],
-        spirv::HitTriangleVertexPositionsKHR[2]-spirv::HitTriangleVertexPositionsKHR[0]
-    );
-
-    // Scales can be absolutely huge, we'd need special per-instance pre-scaled 3x3 matrices and also guarantee `geometricNormal` isn't huge
-    // this would require a normalization before the matrix multiplication, making everything slower/
     const float32_t3x3 normalMatrix = hlsl::math::linalg::truncate<3,3,3,4>(hlsl::transpose(float32_t4x3(spirv::WorldToObjectKHR)));
-    // normalization also needs to be done in full floats because length squared can easily be over 64k
-    return hlsl::normalize(hlsl::mul(normalMatrix,geometricNormal));
+    return geometricNormalFromVertices(spirv::HitTriangleVertexPositionsKHR[0],spirv::HitTriangleVertexPositionsKHR[1],spirv::HitTriangleVertexPositionsKHR[2],normalMatrix);
 }
 inline float32_t3 reconstructGeometricNormal(NBL_REF_ARG(spirv::HitObjectEXT) hitObject)
 {
     using namespace nbl::hlsl;
 
     const float32_t3 vertices[3] = spirv::hitObjectGetIntersectionTriangleVertexPositionsEXT(hitObject);
-
-    // Do diffs in high precision, edges can be very long and dot products can easily overflow 64k max float16_t value and normalizing one extra time makes no sense
-    const float32_t3 geometricNormal = hlsl::cross(vertices[1]-vertices[0],vertices[2]-vertices[0]);
-    // Scales can be absolutely huge, we'd need special per-instance pre-scaled 3x3 matrices and also guarantee `geometricNormal` isn't huge
-    // this would require a normalization before the matrix multiplication, making everything slower
-  
     // This is Inverse Transpose of ObjectToWorld matrix
     // Note that SPIR-V gives tranposed matrices already vs our row-major feeding SSBO and BDA, as well as contrary to maths (an affine matrix should be 3x4 not 4x3)
     const float32_t3x3 normalMatrix = hlsl::math::linalg::truncate<3,3,4,3>(spirv::hitObjectGetWorldToObjectEXT(hitObject));
-    // normalization also needs to be done in full floats because length squared can easily be over 64k
-    return hlsl::normalize(hlsl::mul(normalMatrix,geometricNormal));
+    return geometricNormalFromVertices(vertices[0],vertices[1],vertices[2],normalMatrix);
 }
 
 
@@ -524,6 +554,7 @@ SEnvSample sampleEnv(const float32_t3 raydir)
     // TODO: apply some tonemapping operator with exposure (first envmap's avg luma, then our own)
     retval.aov.albedo = hlsl::min(_static_cast<float16_t3>(retval.color),float16_t3(1,1,1));
     retval.aov.normal = -hlsl::normalize(float16_t3(raydir));
+    retval.color *= float32_t(NBL_PT_SKY_LIGHT);
     return retval;
 }
 
@@ -536,3 +567,5 @@ using namespace nbl;
 using namespace nbl::hlsl;
 using namespace nbl::this_example;
 using namespace nbl::hlsl::path_tracing;
+
+#endif // _NBL_THIS_EXAMPLE_APP_PATHTRACE_COMMON_HLSL_INCLUDED_

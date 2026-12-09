@@ -3,19 +3,59 @@
 
 
 #include "renderer/shaders/common.hlsl"
+#include "renderer/shaders/light_tree.hlsl"
+#include "renderer/shaders/nee_stats.hlsl"
 
 namespace nbl
 {
 namespace this_example
 {
+
+// Host-coherent debug telemetry for the probe viz, written by the renderer when the gizmo moves.
+struct SDebugProbe
+{
+	hlsl::float32_t3 shadingPoint;
+	hlsl::float32_t  pdfSum;
+	hlsl::float32_t3 normal;
+	uint32_t         descentLeafHeap;
+	// indexed by NeeStats* (nee_stats.hlsl), GPU atomics the CPU snapshots and resets periodically
+	uint32_t neeStats[NeeStatsCount];
+	// variance block (NeeVarianceByteOffset): one count per NEE attempt, zeros included, and its slotted sums
+	uint32_t        neeVarianceCount;
+	hlsl::float32_t neeSum[NeeMomentSlots];
+	hlsl::float32_t neeSumSq[NeeMomentSlots];
+};
+
 struct SSceneUniforms
 {
 	struct SInit
 	{
 		NBL_CONSTEXPR_STATIC_INLINE uint16_t MaxPathDepthLog2 = MAX_PATH_DEPTH_LOG2;
 
-		//
 		uint64_t pSampleSequence;
+		uint64_t pLightTreeNodes;
+		uint64_t pDebugProbe;
+		uint64_t pEmitters;
+		// PerTriangle only: selection-order triangle index (what a hit resolves to) -> emitter ID.
+		uint64_t pTriToEmitter;
+		// Maps instancedGeometryID (instanceCustomIndex + GeometryIndex()) -> emitter ID, so a ray hit
+		// resolves its emitter without treating instanceCustomIndex AS the emitter ID.
+
+		// TODO: organize this mess
+		uint64_t pInstancedGeometryToEmitter;
+		uint64_t pAliasEntries;
+		uint64_t pAliasPdf;
+		uint64_t pSubtreeAlias;
+		uint64_t pProbeDebugPdfs;
+		uint64_t pNodePdfs;
+		uint64_t pQuantQuality;
+		uint64_t pEmitterTriVerts;
+		uint64_t pEmitterRayQuery;
+		uint64_t pEmitterOBB;
+		uint32_t aliasTableSize;
+		uint32_t lightTreeFirstLeafIndex;
+		uint32_t numEmitters;
+		uint32_t unused0;
 		uint16_t sequenceSamplesLog2 : 5;  // TODO: make this compile time constant - Spec Constant?
 		uint16_t lastSequencePathDepth : 11; // TODO: what do we even need this for ? Also coult be a spec constant
 		static_assert(MaxPathDepthLog2<=11);

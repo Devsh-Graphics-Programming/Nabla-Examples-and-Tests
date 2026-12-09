@@ -113,6 +113,7 @@ if(NBL_BUILD_EXAMPLES)
 	if (NBL_COMPILE_WITH_CUDA)
 		add_subdirectory(76_CudaInterop)
 	endif()
+	add_subdirectory(77_SolidAngleVisualizer)
 
 if(NBL_BUILD_IMGUI)
 	add_subdirectory(100_PhotonCaustics)
