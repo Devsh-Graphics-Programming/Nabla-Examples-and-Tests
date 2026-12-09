@@ -35,7 +35,9 @@ struct SEmitterRayQuery
    hlsl::float32_t4 worldToModelRow1;
    hlsl::float32_t4 worldToModelRow2;
    uint32_t         tlasSlot;
-   uint32_t         _pad[3];
+   // 1 when the emissive triangles tile the emitter's OBB, so ray 1 is a slab test against that box
+   uint32_t         fillsBox;
+   uint32_t         _pad[2];
 };
 NBL_CONSTEXPR_STATIC_INLINE uint32_t EmitterRayQueryRecordSize = sizeof(SEmitterRayQuery);
 
@@ -49,13 +51,33 @@ struct SEmitterOBB
    hlsl::float32_t4 row2;
 };
 NBL_CONSTEXPR_STATIC_INLINE uint32_t EmitterOBBRecordSize = sizeof(SEmitterOBB);
+// PerTriangle: three world-space float3 verts per emitter
+NBL_CONSTEXPR_STATIC_INLINE uint32_t EmitterTriVertsRecordSize = 36u;
+
+// One bin of a subtree alias table. Both pdfs ride along, so a pick that stays or redirects is a single 16 B load.
+struct SSubtreeAliasEntry
+{
+   uint32_t        packedWord; // AliasBitDecoder layout: redirect target in the low bits, stay probability in the high
+   hlsl::float32_t ownPdf;
+   hlsl::float32_t targetPdf;
+   uint32_t        _pad;
+};
+NBL_CONSTEXPR_STATIC_INLINE uint32_t SubtreeAliasEntrySize = sizeof(SSubtreeAliasEntry);
 
 #ifdef __HLSL_VERSION
 
 // BDA accessor satisfying StochasticLightcutTreeSampler's NodeAccessor concept.
-// Loads + decodes one 32 B wide-node into the library's LightcutTreeWideNode<float>.
+// Loads + decodes one packed wide-node (16 B + one uint4 per 4 children) into the library's LightcutTreeWideNode<float, Arity>.
+NBL_CONSTEXPR_STATIC_INLINE uint32_t LightTreeNodeChildTaps  = nbl::hlsl::sampling::LightcutTreePackedWideNode<NBL_LIGHTCUT_TREE_ARITY>::ChildTaps;
+NBL_CONSTEXPR_STATIC_INLINE uint32_t LightTreeNodeRecordSize = 16u + 16u * LightTreeNodeChildTaps;
+
+// the power alias table, NBL_LIGHTCUT_TREE_ALIAS_LOG2N bounds the emitter count; also the per-subtree tables
+using AliasSampler = nbl::hlsl::sampling::PackedAliasTableA<hlsl::float32_t, hlsl::float32_t, uint32_t, BDAReadAccessor<uint32_t>, BDAReadAccessor<hlsl::float32_t>, NBL_LIGHTCUT_TREE_ALIAS_LOG2N>;
+
 struct BDALightTreeNodeAccessor
 {
+   using packed_node_t = nbl::hlsl::sampling::LightcutTreePackedWideNode<NBL_LIGHTCUT_TREE_ARITY>;
+
    uint64_t base;
 
    static BDALightTreeNodeAccessor create(uint64_t _base)
@@ -65,22 +87,24 @@ struct BDALightTreeNodeAccessor
       return r;
    }
 
+   // 1 + ChildTaps coalesced 16-byte-aligned uint4 taps
+   packed_node_t loadPacked(const uint32_t wideIdx) NBL_CONST_MEMBER_FUNC
+   {
+      const uint64_t  addr = base + uint64_t(wideIdx) * uint64_t(LightTreeNodeRecordSize);
+      const uint32_t4 a    = vk::RawBufferLoad<uint32_t4>(addr, 16u);
+      packed_node_t   packed;
+      packed.origin     = asfloat(a.xyz);
+      packed.expMask    = a.w;
+      NBL_UNROLL
+      for (uint32_t q = 0u; q < LightTreeNodeChildTaps; ++q)
+         packed.childPacked[q] = vk::RawBufferLoad<uint32_t4>(addr + 16ull + uint64_t(q) * 16ull, 16u);
+      return packed;
+   }
+
+   // unpacked by the library decoder shared with the CPU builder
    template<typename V, typename I> void get(I wideIdx, NBL_REF_ARG(V) val) NBL_CONST_MEMBER_FUNC
    {
-      const uint64_t addr = base + uint64_t(wideIdx) * 32ull;
-
-      // Two coalesced uint4 taps (32 B stride keeps every node 16-byte aligned), then the canonical
-      // library unpack, one decode contract shared with the CPU builder + round-trip test.
-      //   a (uint4 @ 0):  originX | originY | originZ | powExpMask
-      //   b (uint4 @ 16): childPacked0..3
-      const uint32_t4 a = vk::RawBufferLoad<uint32_t4>(addr + 0ull, 16u);
-      const uint32_t4 b = vk::RawBufferLoad<uint32_t4>(addr + 16ull, 16u);
-
-      nbl::hlsl::sampling::LightcutTreePackedWideNode packed;
-      packed.origin      = asfloat(a.xyz);
-      packed.powExpMask  = a.w;
-      packed.childPacked = b;
-      val                = nbl::hlsl::sampling::lightcutTreeUnpackWideNode<hlsl::float32_t>(packed);
+      val = nbl::hlsl::sampling::lightcutTreeUnpackWideNode<hlsl::float32_t, NBL_LIGHTCUT_TREE_ARITY>(loadPacked(uint32_t(wideIdx)));
    }
 };
 
@@ -102,97 +126,78 @@ struct BDALightTreeLeafAccessor
    template<typename V, typename I> void get(I leafArrayIdx, NBL_REF_ARG(V) val) NBL_CONST_MEMBER_FUNC
    {
       const bool     real = uint32_t(leafArrayIdx) < numEmitters;
-      const uint64_t addr = base + uint64_t(real ? uint32_t(leafArrayIdx) : 0u) * uint64_t(EmitterRecordSize);
+      const uint64_t addr = base + uint64_t(hlsl::select(real, uint32_t(leafArrayIdx), 0u)) * uint64_t(EmitterRecordSize);
       // b1 = bboxMin.xyz | bboxMax.x, b2 = bboxMax.yz | pad | pad (48 B stride keeps both 16-aligned).
       const uint32_t4 b1 = vk::RawBufferLoad<uint32_t4>(addr + 16ull, 16u);
       const uint32_t4 b2 = vk::RawBufferLoad<uint32_t4>(addr + 32ull, 16u);
       val.bboxMin   = asfloat(b1.xyz);
       val.bboxMax   = hlsl::float32_t3(asfloat(b1.w), asfloat(b2.x), asfloat(b2.y));
-      val.emitterID = real ? uint32_t(leafArrayIdx) : ~0u;
+      val.emitterID = hlsl::select(real, uint32_t(leafArrayIdx), NonEmitterCustomIndex);
    }
 };
 
-// sample(W, u): O(3 RawBufferLoad + 1 alias pick), offsets[W], offsets[W+1], leafBases[W], then
-// one bucket fetch via PackedAliasTableA on the sub-range.
+// The per-node tables form a (padded leaf count) x (internal depth) array: row d holds the tables of every node at depth d
+// side by side, each over its own leaves. A node's table offset and leaf base are arithmetic on its heap index, so a pick
+// is one dependent 16 B load. An all-padding subtree has zeroed entries, whose zero pdf the sampler treats as no pick.
 struct BDASubtreeAliasAccessor
 {
-   uint64_t base;
-   uint32_t numInternalNodes;
-   uint32_t totalEntries;
+   NBL_CONSTEXPR_STATIC_INLINE uint32_t Arity     = NBL_LIGHTCUT_TREE_ARITY;
+   NBL_CONSTEXPR_STATIC_INLINE uint32_t Log2Arity = (Arity == 8u) ? 3u : ((Arity == 4u) ? 2u : 1u);
+   using decoder                                  = nbl::hlsl::sampling::impl::AliasBitDecoder<NBL_LIGHTCUT_TREE_ALIAS_LOG2N>;
 
-   static BDASubtreeAliasAccessor create(uint64_t _base, uint32_t _numInternalNodes, uint32_t _totalEntries)
+   uint64_t base;
+   uint32_t log2Leaves;
+
+   static BDASubtreeAliasAccessor create(uint64_t _base, uint32_t _firstLeafIdx)
    {
       BDASubtreeAliasAccessor r;
-      r.base             = _base;
-      r.numInternalNodes = _numInternalNodes;
-      r.totalEntries     = _totalEntries;
+      r.base = _base;
+      // complete heap: padded leaves = internal nodes * (Arity - 1) + 1
+      r.log2Leaves = hlsl::_static_cast<uint32_t>(hlsl::findMSB(_firstLeafIdx * (Arity - 1u) + 1u));
       return r;
    }
 
-   using SubAlias = nbl::hlsl::sampling::PackedAliasTableA<hlsl::float32_t, hlsl::float32_t, uint32_t, BDAReadAccessor<uint32_t>, BDAReadAccessor<hlsl::float32_t>, NBL_LIGHTTREE_ALIAS_LOG2N>;
-
-   // Resolved sub-range of W's per-subtree alias table within the concatenated buffer.
-   // tableSize == 0 => W has no table (leafBase/alias addresses are then meaningless).
    struct SubRange
    {
       uint32_t tableSize;
-      uint32_t leafBase; // leaf-array index of W's leftmost leaf
-      uint64_t entriesAddr; // BDA of W's entries sub-array
-      uint64_t pdfsAddr; // BDA of W's pdfs sub-array
+      uint32_t leafBase; // leaf-array index of the node's leftmost leaf
+      uint64_t addr; // the node's first entry
    };
 
-   // Shared address math for sample()/backwardPdf(): locate W's entries/pdfs/leafBase. The four
-   // sections sit back-to-back (see the struct header comment). leafBase is only loaded when W has a table.
-   SubRange __subRange(uint32_t W) NBL_CONST_MEMBER_FUNC
+   SubRange __subRange(const uint32_t subtreeRoot) NBL_CONST_MEMBER_FUNC
    {
-      const uint64_t offsetsBase   = base;
-      const uint64_t leafBasesBase = offsetsBase + uint64_t(numInternalNodes + 1u) * 4ull;
-      const uint64_t entriesBase   = leafBasesBase + uint64_t(numInternalNodes) * 4ull;
-      const uint64_t pdfsBase      = entriesBase + uint64_t(totalEntries) * 4ull;
-
-      // offsets[W] and offsets[W+1] are adjacent (prefix-sum pair) -> one uint2 tap. The W*4 address
-      // is only 4-byte aligned (odd W), so the load claims alignment 4.
-      const uint32_t2 offs   = vk::RawBufferLoad<uint32_t2>(offsetsBase + uint64_t(W) * 4ull, 4u);
-      const uint32_t  offW   = offs.x;
-      const uint32_t  offWp1 = offs.y;
-
-      SubRange r;
-      r.tableSize   = offWp1 - offW;
-      r.leafBase    = (r.tableSize == 0u) ? 0u : vk::RawBufferLoad<uint32_t>(leafBasesBase + uint64_t(W) * 4ull);
-      r.entriesAddr = entriesBase + uint64_t(offW) * 4ull;
-      r.pdfsAddr    = pdfsBase + uint64_t(offW) * 4ull;
+      // the nodes above depth d number (Arity^d - 1) / (Arity - 1)
+      const uint32_t depth        = hlsl::_static_cast<uint32_t>(hlsl::findMSB(subtreeRoot * (Arity - 1u) + 1u)) / Log2Arity;
+      const uint32_t firstAtDepth = ((1u << (Log2Arity * depth)) - 1u) / (Arity - 1u);
+      const uint32_t log2Size     = log2Leaves - Log2Arity * depth;
+      SubRange       r;
+      r.tableSize = 1u << log2Size;
+      r.leafBase  = (subtreeRoot - firstAtDepth) << log2Size;
+      r.addr      = base + ((uint64_t(depth) << log2Leaves) + uint64_t(r.leafBase)) * uint64_t(SubtreeAliasEntrySize);
       return r;
    }
 
-   SubAlias __makeAlias(NBL_CONST_REF_ARG(SubRange) r) NBL_CONST_MEMBER_FUNC { return SubAlias::create(BDAReadAccessor<uint32_t>::create(r.entriesAddr), BDAReadAccessor<hlsl::float32_t>::create(r.pdfsAddr), r.tableSize); }
-
    // Outputs the picked leaf's LEAF-ARRAY index (caller adds firstLeafIdx for heap index).
-   void sample(uint32_t W, hlsl::float32_t u, NBL_REF_ARG(uint32_t) outLeafArrayIdx, NBL_REF_ARG(hlsl::float32_t) outPdf) NBL_CONST_MEMBER_FUNC
+   void sample(const uint32_t subtreeRoot, const hlsl::float32_t u, NBL_REF_ARG(uint32_t) outLeafArrayIdx, NBL_REF_ARG(hlsl::float32_t) outPdf) NBL_CONST_MEMBER_FUNC
    {
-      const SubRange r = __subRange(W);
-      if (r.tableSize == 0u)
-      {
-         outPdf          = hlsl::float32_t(0);
-         outLeafArrayIdx = ~0u;
-         return;
-      }
-      SubAlias             alias = __makeAlias(r);
-      SubAlias::cache_type cache;
-      const uint32_t       pickedEntry = alias.generate(u, cache);
-      outPdf                           = cache.pdf;
-      outLeafArrayIdx                  = r.leafBase + pickedEntry;
+      const SubRange r = __subRange(subtreeRoot);
+      // one ulp under the size keeps u -> 1 inside the last bin, as PackedAliasTableA does
+      const hlsl::float32_t sizeMinusUlp = asfloat(asuint(hlsl::float32_t(r.tableSize)) - 1u);
+      const hlsl::float32_t scaled       = u * sizeMinusUlp;
+      const uint32_t        bin          = hlsl::_static_cast<uint32_t>(scaled);
+      const uint32_t4       e            = vk::RawBufferLoad<uint32_t4>(r.addr + uint64_t(bin) * uint64_t(SubtreeAliasEntrySize), 16u);
+      const bool            stay         = scaled - hlsl::float32_t(bin) < decoder::template getStayProb<hlsl::float32_t>(e.x);
+      outLeafArrayIdx                    = r.leafBase + hlsl::select(stay, bin, decoder::getTarget(e.x));
+      outPdf                             = asfloat(hlsl::select(stay, e.y, e.z));
    }
 
-   hlsl::float32_t backwardPdf(uint32_t W, uint32_t leafArrayIdx) NBL_CONST_MEMBER_FUNC
+   hlsl::float32_t backwardPdf(const uint32_t subtreeRoot, const uint32_t leafArrayIdx) NBL_CONST_MEMBER_FUNC
    {
-      const SubRange r = __subRange(W);
-      if (r.tableSize == 0u)
-         return hlsl::float32_t(0);
+      const SubRange r   = __subRange(subtreeRoot);
       const uint32_t bin = leafArrayIdx - r.leafBase;
       if (bin >= r.tableSize)
          return hlsl::float32_t(0);
-      SubAlias alias = __makeAlias(r);
-      return alias.backwardPdf(bin);
+      return asfloat(vk::RawBufferLoad<uint32_t>(r.addr + uint64_t(bin) * uint64_t(SubtreeAliasEntrySize) + 4ull));
    }
 };
 

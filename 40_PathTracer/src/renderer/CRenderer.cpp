@@ -4,7 +4,7 @@
 #include "renderer/CRenderer.h"
 #include "renderer/CLightTree.h"
 #include "renderer/SAASequence.h"
-#include "renderer/shaders/pathtrace/nee_deferred_common.hlsl"
+#include "renderer/shaders/pathtrace/wavefront_pool_layout.hlsl"
 
 #include "nbl/ext/FullScreenTriangle/FullScreenTriangle.h"
 
@@ -149,7 +149,7 @@ smart_refctd_ptr<CRenderer> CRenderer::create(SCreationParams&& _params)
                   .stageFlags        = RTStages,
                   .count             = 1,
                   .immutableSamplers = &samplerDefaultRepeat },
-               // RenderingStages: the deferred NEE compute pass traces shadow rays with ray queries.
+               // RenderingStages: the wavefront NEE-sample stage traces shadow rays with ray queries.
                { .binding      = SceneDSBindings::TLASes,
                   .type        = IDescriptor::E_TYPE::ET_ACCELERATION_STRUCTURE,
                   .createFlags = DescriptorIndexingFlags,
@@ -227,61 +227,91 @@ smart_refctd_ptr<CRenderer> CRenderer::create(SCreationParams&& _params)
          if (checkNullObject(params.renderingLayouts[t], debugName))
             return nullptr;
       }
-      // Deferred NEE compute passes share the Beauty push constants + descriptor set layouts.
+      // the wavefront compute stages share the Beauty push constants + descriptor set layouts.
       {
          const SPushConstantRange computePCRange = { .stageFlags = hlsl::ShaderStage::ESS_COMPUTE, .offset = 0, .size = sizeof(SBeautyPushConstants) };
-         params.neeDeferredLayout                = device->createPipelineLayout({ &computePCRange, 1 }, params.sceneDSLayout, params.sensorDSLayout);
-         if (checkNullObject(params.neeDeferredLayout, "Deferred NEE Pipeline Layout"))
+         params.wavefrontLayout                  = device->createPipelineLayout({ &computePCRange, 1 }, params.sceneDSLayout, params.sensorDSLayout);
+         if (checkNullObject(params.wavefrontLayout, "Wavefront Pipeline Layout"))
             return nullptr;
       }
    }
 
-   // One per light sampler: the raygen variant only differs by leaf granularity, so the sampler
-   // difference lives entirely here.
+   // Wavefront Both compute stages (shading is fused into the extend raygen, shadow rays into NEE-sample): NEE-sample and emission per samplerSlot, resolve and the pool bookkeeping.
    {
-      using sampler_e                 = CSession::LightSampler;
-      constexpr uint8_t PipelineCount = SCachedConstructionParams::NeeDeferredPipelineCount;
-      // flat index scheme documented on SCachedConstructionParams::neeDeferredPipelines.
-      constexpr uint8_t                      aliasOff                   = uint8_t(sampler_e::Count); // alias slots start past the tree samplers
-      core::smart_refctd_ptr<asset::IShader> neeShaders[PipelineCount]  = {};
-      neeShaders[uint8_t(sampler_e::OBB) * 2 + 0]                       = loadPrecompiledShader<"nee_deferred_obb_tree">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::OBB) * 2 + 1]                       = loadPrecompiledShader<"nee_deferred_obb_tree_both">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::TriUniform) * 2 + 0]                = loadPrecompiledShader<"nee_deferred_tri_uniform">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::TriUniform) * 2 + 1]                = loadPrecompiledShader<"nee_deferred_tri_uniform_both">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::TriArvo) * 2 + 0]                   = loadPrecompiledShader<"nee_deferred_tri_arvo">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::TriArvo) * 2 + 1]                   = loadPrecompiledShader<"nee_deferred_tri_arvo_both">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::TriProjected) * 2 + 0]              = loadPrecompiledShader<"nee_deferred_tri_projected">(_params.assMan, device, logger);
-      neeShaders[uint8_t(sampler_e::TriProjected) * 2 + 1]              = loadPrecompiledShader<"nee_deferred_tri_projected_both">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::OBB)) * 2 + 0]          = loadPrecompiledShader<"nee_deferred_obb_alias">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::OBB)) * 2 + 1]          = loadPrecompiledShader<"nee_deferred_obb_alias_both">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::TriUniform)) * 2 + 0]   = loadPrecompiledShader<"nee_deferred_tri_uniform_alias">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::TriUniform)) * 2 + 1]   = loadPrecompiledShader<"nee_deferred_tri_uniform_alias_both">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::TriArvo)) * 2 + 0]      = loadPrecompiledShader<"nee_deferred_tri_arvo_alias">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::TriArvo)) * 2 + 1]      = loadPrecompiledShader<"nee_deferred_tri_arvo_alias_both">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::TriProjected)) * 2 + 0] = loadPrecompiledShader<"nee_deferred_tri_projected_alias">(_params.assMan, device, logger);
-      neeShaders[(aliasOff + uint8_t(sampler_e::TriProjected)) * 2 + 1] = loadPrecompiledShader<"nee_deferred_tri_projected_alias_both">(_params.assMan, device, logger);
-      IGPUComputePipeline::SCreationParams computeParams[PipelineCount] = {};
-      for (uint8_t i = 0; i < PipelineCount; i++)
+      using sampler_e               = CSession::LightSampler;
+      constexpr uint8_t SlotCount   = SCachedConstructionParams::SamplerSlotCount;
+      constexpr uint8_t SampleOff   = 0;
+      constexpr uint8_t ResolveOff  = SlotCount;
+      constexpr uint8_t EmissionOff = ResolveOff + 1;
+      constexpr uint8_t InitOff     = EmissionOff + SlotCount;
+      constexpr uint8_t PrepOff     = InitOff + 1;
+      constexpr uint8_t RegenOff    = PrepOff + 1;
+      constexpr uint8_t TotalCount  = RegenOff + 1;
+      constexpr uint8_t aliasOff    = uint8_t(sampler_e::Count);
+      core::smart_refctd_ptr<asset::IShader> shaders[TotalCount] = {};
+      shaders[SampleOff + uint8_t(sampler_e::OBB)]                     = loadPrecompiledShader<"wavefront_nee_sample_obb_tree_both">(_params.assMan, device, logger);
+      shaders[SampleOff + uint8_t(sampler_e::TriUniform)]              = loadPrecompiledShader<"wavefront_nee_sample_tri_uniform_both">(_params.assMan, device, logger);
+      shaders[SampleOff + uint8_t(sampler_e::TriArvo)]                 = loadPrecompiledShader<"wavefront_nee_sample_tri_arvo_both">(_params.assMan, device, logger);
+      shaders[SampleOff + uint8_t(sampler_e::TriProjected)]            = loadPrecompiledShader<"wavefront_nee_sample_tri_projected_both">(_params.assMan, device, logger);
+      shaders[SampleOff + aliasOff + uint8_t(sampler_e::OBB)]          = loadPrecompiledShader<"wavefront_nee_sample_obb_alias_both">(_params.assMan, device, logger);
+      shaders[SampleOff + aliasOff + uint8_t(sampler_e::TriUniform)]   = loadPrecompiledShader<"wavefront_nee_sample_tri_uniform_alias_both">(_params.assMan, device, logger);
+      shaders[SampleOff + aliasOff + uint8_t(sampler_e::TriArvo)]      = loadPrecompiledShader<"wavefront_nee_sample_tri_arvo_alias_both">(_params.assMan, device, logger);
+      shaders[SampleOff + aliasOff + uint8_t(sampler_e::TriProjected)] = loadPrecompiledShader<"wavefront_nee_sample_tri_projected_alias_both">(_params.assMan, device, logger);
+      shaders[ResolveOff]                                              = loadPrecompiledShader<"wavefront_resolve">(_params.assMan, device, logger);
+      shaders[EmissionOff + uint8_t(sampler_e::OBB)]                     = loadPrecompiledShader<"wavefront_emission_obb_tree">(_params.assMan, device, logger);
+      shaders[EmissionOff + uint8_t(sampler_e::TriUniform)]              = loadPrecompiledShader<"wavefront_emission_tri_uniform">(_params.assMan, device, logger);
+      shaders[EmissionOff + uint8_t(sampler_e::TriArvo)]                 = loadPrecompiledShader<"wavefront_emission_tri_arvo">(_params.assMan, device, logger);
+      shaders[EmissionOff + uint8_t(sampler_e::TriProjected)]            = loadPrecompiledShader<"wavefront_emission_tri_projected">(_params.assMan, device, logger);
+      shaders[EmissionOff + aliasOff + uint8_t(sampler_e::OBB)]          = loadPrecompiledShader<"wavefront_emission_obb_alias">(_params.assMan, device, logger);
+      shaders[EmissionOff + aliasOff + uint8_t(sampler_e::TriUniform)]   = loadPrecompiledShader<"wavefront_emission_tri_uniform_alias">(_params.assMan, device, logger);
+      shaders[EmissionOff + aliasOff + uint8_t(sampler_e::TriArvo)]      = loadPrecompiledShader<"wavefront_emission_tri_arvo_alias">(_params.assMan, device, logger);
+      shaders[EmissionOff + aliasOff + uint8_t(sampler_e::TriProjected)] = loadPrecompiledShader<"wavefront_emission_tri_projected_alias">(_params.assMan, device, logger);
+      shaders[InitOff]                                                   = loadPrecompiledShader<"wavefront_init">(_params.assMan, device, logger);
+      shaders[PrepOff]                                                   = loadPrecompiledShader<"wavefront_prep">(_params.assMan, device, logger);
+      shaders[RegenOff]                                                  = loadPrecompiledShader<"wavefront_regen">(_params.assMan, device, logger);
+      IGPUComputePipeline::SCreationParams computeParams[TotalCount] = {};
+      for (uint8_t i = 0; i < TotalCount; i++)
       {
-         // plain null check: IShader is an asset, checkNullObject's setObjectDebugName doesn't apply
-         if (!neeShaders[i])
+         if (!shaders[i])
          {
-            logger.log("Failed to Load Deferred NEE Shader %d!", ILogger::ELL_ERROR, int(i));
+            logger.log("Failed to Load Wavefront Both Shader %d!", ILogger::ELL_ERROR, int(i));
             return nullptr;
          }
-         computeParams[i].layout            = params.neeDeferredLayout.get();
-         computeParams[i].shader.shader     = neeShaders[i].get();
-         computeParams[i].shader.entryPoint = "neeDeferredMain";
+         computeParams[i].layout        = params.wavefrontLayout.get();
+         computeParams[i].shader.shader = shaders[i].get();
+         if (i < ResolveOff)
+            computeParams[i].shader.entryPoint = "wavefrontNeeSampleMain";
+         else if (i < EmissionOff)
+            computeParams[i].shader.entryPoint = "wavefrontResolveMain";
+         else if (i < InitOff)
+            computeParams[i].shader.entryPoint = "wavefrontEmissionMain";
+         else if (i < PrepOff)
+            computeParams[i].shader.entryPoint = "wavefrontInitMain";
+         else if (i < RegenOff)
+            computeParams[i].shader.entryPoint = "wavefrontPrepMain";
+         else
+            computeParams[i].shader.entryPoint = "wavefrontRegenMain";
       }
 
-      core::smart_refctd_ptr<IGPUComputePipeline> pipelines[PipelineCount];
-      if (!device->createComputePipelines(nullptr, computeParams, pipelines))
+      // one per call: VVL 1.4.357 checks a batch's atomics against the first pipeline's module only and crashes
+      core::smart_refctd_ptr<IGPUComputePipeline> pipelines[TotalCount];
+      for (uint8_t i = 0; i < TotalCount; i++)
       {
-         logger.log("Failed to create Deferred NEE Compute Pipelines!", ILogger::ELL_ERROR);
-         return nullptr;
+         if (!device->createComputePipelines(nullptr, { computeParams + i, 1 }, pipelines + i))
+         {
+            logger.log("Failed to create Wavefront Both Compute Pipeline %d!", ILogger::ELL_ERROR, int(i));
+            return nullptr;
+         }
       }
-      for (uint8_t i = 0; i < PipelineCount; i++)
-         params.neeDeferredPipelines[i] = std::move(pipelines[i]);
+      for (uint8_t i = 0; i < SlotCount; i++)
+      {
+         params.wavefrontNeeSamplePipelines[i] = std::move(pipelines[SampleOff + i]);
+         params.wavefrontEmissionPipelines[i]   = std::move(pipelines[EmissionOff + i]);
+      }
+      params.wavefrontResolvePipeline = std::move(pipelines[ResolveOff]);
+      params.wavefrontInitPipeline    = std::move(pipelines[InitOff]);
+      params.wavefrontPrepPipeline    = std::move(pipelines[PrepOff]);
+      params.wavefrontRegenPipeline   = std::move(pipelines[RegenOff]);
    }
 
    // TODO: create the generic pipelines
@@ -294,9 +324,7 @@ smart_refctd_ptr<CRenderer> CRenderer::create(SCreationParams&& _params)
          logger.log("Failed to Load %s Shader!", ILogger::ELL_ERROR, system::to_string(static_cast<render_mode_e>(i)));
          return nullptr;
       }
-   // Beauty (NBL_MIS_MODE, NBL_NEE_USE_ALIAS) variants (same source, distinct defines). The default
-   // (Both + alias) is the regular pathtrace_beauty above; these cover the non-default combos so the UI
-   // / bench can A/B them as separate pipelines. Indices match CSession::BeautyVariant.
+   // the non-default Beauty variants as separate pipelines, indexed by CSession::BeautyVariant
    params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::NEEOnly_Alias)] = loadPrecompiledShader<"pathtrace_beauty_nee_only">(_params.assMan, device, logger);
    params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::BxDFOnly)]      = loadPrecompiledShader<"pathtrace_beauty_bxdf_only">(_params.assMan, device, logger);
    params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::Both_Tree)]     = loadPrecompiledShader<"pathtrace_beauty_tree">(_params.assMan, device, logger);
@@ -315,11 +343,9 @@ smart_refctd_ptr<CRenderer> CRenderer::create(SCreationParams&& _params)
    params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::TriArvo_Alias_NEEOnly)]      = loadPrecompiledShader<"pathtrace_beauty_tri_arvo_alias_nee_only">(_params.assMan, device, logger);
    params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::TriProjected_Alias_Both)]    = loadPrecompiledShader<"pathtrace_beauty_tri_projected_alias">(_params.assMan, device, logger);
    params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::TriProjected_Alias_NEEOnly)] = loadPrecompiledShader<"pathtrace_beauty_tri_projected_alias_nee_only">(_params.assMan, device, logger);
-   // One per (leaf granularity, MIS mode); the sampler lives in the fused compute pipeline instead.
-   params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::NEEOnly_Deferred)]    = loadPrecompiledShader<"pathtrace_beauty_nee_only_deferred">(_params.assMan, device, logger);
-   params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::TriNEEOnly_Deferred)] = loadPrecompiledShader<"pathtrace_beauty_tri_nee_only_deferred">(_params.assMan, device, logger);
-   params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::Both_Deferred)]       = loadPrecompiledShader<"pathtrace_beauty_deferred">(_params.assMan, device, logger);
-   params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::TriBoth_Deferred)]    = loadPrecompiledShader<"pathtrace_beauty_tri_deferred">(_params.assMan, device, logger);
+   // One per leaf granularity; the sampler lives in the wavefront NEE-sample pipeline instead.
+   params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::Both_Wavefront)]       = loadPrecompiledShader<"wavefront_beauty_obb">(_params.assMan, device, logger);
+   params.beautyVariantShaders[uint8_t(CSession::BeautyVariant::TriBoth_Wavefront)]    = loadPrecompiledShader<"wavefront_beauty_tri">(_params.assMan, device, logger);
    for (auto i = 0; i < params.beautyVariantShaders.size(); i++)
       if (!params.beautyVariantShaders[i])
       {
@@ -360,8 +386,7 @@ void CRenderer::setProbe(const hlsl::float32_t3& point, const hlsl::float32_t3& 
       m_debugProbeMapped->shadingPoint = point;
       m_debugProbeMapped->normal       = normal;
    }
-   // Recompute per-emitter backward pdfs CPU-side. Probe moves at gizmo speed, so this is cheap
-   // scalar math; it replaces the shader-side descent that was spilling at high emitter density.
+   // per-emitter backward pdfs at the probe, recomputed on the CPU
    if (m_probeDebugPdfsMapped && m_lightTreeForProbe && m_probeDebugPdfsCount > 0)
    {
       computePerEmitterBackwardPdfCPU(*m_lightTreeForProbe, point, normal, std::span<float>(m_probeDebugPdfsMapped, m_probeDebugPdfsCount));
@@ -389,10 +414,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
    if (!_params)
       return nullptr;
 
-   // Drop probe state borrowed from a previously-loaded scene: the host-coherent
-   // buffers and the light tree it referenced are released when the old scene
-   // dies. Repopulated below if this scene has emitters; left null otherwise so
-   // setProbe() safely no-ops.
+   // drop the previous scene's probe state, refilled below only if this scene has emitters
    m_debugProbeMapped     = nullptr;
    m_probeDebugPdfsMapped = nullptr;
    m_probeDebugPdfsCount  = 0;
@@ -421,9 +443,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
    auto* const cpuScene = _params.load.scene.get();
 
    constexpr auto RenderModeCount = uint8_t(CSession::RenderMode::Count);
-   // Beauty (NBL_MIS_MODE, NBL_NEE_USE_ALIAS) variant pipelines ride extra SBT slots after the real
-   // modes so they share the single asset-converter pass below; the default (Both+alias) is the regular
-   // Beauty slot.
+   // Beauty variant pipelines take extra SBT slots after the render modes, sharing the one converter pass below
    constexpr uint8_t BeautyVariantCount = uint8_t(CSession::BeautyVariant::Count);
    constexpr uint8_t SBTCount           = RenderModeCount + BeautyVariantCount;
    // create the pipelines
@@ -448,9 +468,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                flags |= creation_flags_e::NO_NULL_CLOSEST_HIT_SHADERS;
             // we use `NO_NULL_ANY_HIT_SHADERS` to control opacity on a per-instance and per-geo level though, OPAQUE flags are only conservative culling
 
-            // When pipelineExecutableInfo is enabled (currently driven by the
-            // bench path), opt into stats + IR capture so PipelineStats can be
-            // populated for the bench report.
+            // the bench report's pipeline stats need executable stats + IR capture
             const bool captureStats = device->getEnabledFeatures().pipelineExecutableInfo;
             if (captureStats)
             {
@@ -477,10 +495,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
          return nullptr;
       }
 
-      // Beauty MIS-mode variants: identical layout/flags/group-structure to the Beauty pipeline, only
-      // the shader (and its baked NBL_MIS_MODE) differs. Separate pipelines so each mode's unused code
-      // is DCE'd and there's no shared-binary occupancy coupling between modes. Clone the Beauty
-      // creationParams and swap the shader into every group.
+      // Beauty variants clone the Beauty creation params and only swap the shader in every group
       {
          constexpr uint8_t                       beautySlot                        = uint8_t(CSession::RenderMode::Beauty);
          IGPURayTracingPipeline::SCreationParams variantParams[BeautyVariantCount] = {};
@@ -509,8 +524,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
 
    smart_refctd_ptr<IGPUBuffer>                                    ubo;
    core::vector<asset_cached_t<ICPUTopLevelAccelerationStructure>> TLASes;
-   // kept alive across TLAS construction + buffer upload so the emitter table upload below
-   // can read per-leaf radiance (radiance isn't retained on the heap-indexed tree nodes).
+   // outlives the TLAS build, the emitter table upload reads its per-leaf radiance
    core::vector<SLightTreeLeaf> emitterLeaves;
    // instancedGeometryID -> emitterID aux map; filled by selectRandInstancesAsEmitterLeaves, uploaded as a buffer below.
    core::vector<uint32_t> instancedGeoToEmitter;
@@ -553,6 +567,18 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
             }
             if (!exported.allInstancesValid)
                m_creation.logger.log("Some instances in the scene are invisible!", ILogger::ELL_ERROR);
+            {
+               const size_t loadedInstances = exported.instances->size();
+               exported.instances = replicateSceneInstances(exported.instances,
+                  exporter.m_blasCache,
+                  NBL_SCENE_REPLICAS,
+                  NBL_SCENE_REPLICA_MODE == 1,
+                  NBL_SCENE_REPLICA_SPREAD,
+                  0x5ce7e000u,
+                  { _params.load.instanceEmitterRadiance.data(), _params.load.instanceEmitterRadiance.size() });
+               if (exported.instances->size() != loadedInstances)
+                  m_creation.logger.log("Scene replicas: %u (mode %u), %zu -> %zu TLAS instances", ILogger::ELL_INFO, uint32_t(NBL_SCENE_REPLICAS), uint32_t(NBL_SCENE_REPLICA_MODE), loadedInstances, exported.instances->size());
+            }
             for (auto& pair : exporter.m_blasCache)
             {
                using blas_build_f = ICPUBottomLevelAccelerationStructure::BUILD_FLAGS;
@@ -577,10 +603,11 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                   m_leafMode,
                   &diag,
                   &emitterInstanceRefs,
-                  &emitterOBBRecords);
+                  &emitterOBBRecords,
+                  { _params.load.instanceEmitterRadiance.data(), _params.load.instanceEmitterRadiance.size() },
+                  m_isolateEmitterAtProbe ? &m_probePoint : nullptr);
                params.lightTree = buildLightTreeCPU(emitterLeaves, m_leafMode);
-               // The build renumbered emitters into leaf-array order; bring the per-emitter side tables
-               // along. PerTriangle keeps hits in selection order and remaps through pTriToEmitter.
+               // follow the build's leaf-array renumbering, PerTriangle remaps through pTriToEmitter instead
                if (m_leafMode != ELightLeafMode::PerTriangle)
                {
                   const auto& remap = params.lightTree.emitterRemap;
@@ -610,10 +637,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                   diag.skippedEmptyAABB,
                   diag.pickedByRng,
                   diag.forcedPick);
-               // Per-leaf bbox-extent histogram. If p95/median is much greater
-               // than ~10 OR if leaf max-extent approaches sceneOverallMaxExtent,
-               // the AABBs likely include non-emitting BLAS geometry (e.g. lamp
-               // housings) and the tree's importance weights will be wrong.
+               // a large p95/median or leaves near the scene extent mean emitter AABBs include non-emissive geometry
                m_creation.logger.log("Light tree leaf bbox stats: maxExtent[min=%g med=%g p95=%g max=%g; sceneMax=%g]  surfaceArea[min=%g med=%g p95=%g max=%g]",
                   ILogger::ELL_INFO,
                   diag.leafBboxMaxExtentMin,
@@ -661,6 +685,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                rec.worldToModelRow1 = nbl::hlsl::float32_t4(i10, i11, i12, -(i10 * tx + i11 * ty + i12 * tz));
                rec.worldToModelRow2 = nbl::hlsl::float32_t4(i20, i21, i22, -(i20 * tx + i21 * ty + i22 * tz));
             };
+            uint32_t fillsBoxCount = 0u;
             for (uint32_t emitterID = 0u; emitterID < emitterInstanceRefs.size(); ++emitterID)
             {
                const auto& ref  = emitterInstanceRefs[emitterID];
@@ -688,10 +713,12 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                }
                fillWorldToModel(ref.transform, emitterRayQueryRecords[emitterID]);
                emitterRayQueryRecords[emitterID].tlasSlot = slot;
-               emitterRayQueryRecords[emitterID]._pad[0] = emitterRayQueryRecords[emitterID]._pad[1] = emitterRayQueryRecords[emitterID]._pad[2] = 0u;
+               emitterRayQueryRecords[emitterID].fillsBox = ref.fillsOBB ? 1u : 0u;
+               emitterRayQueryRecords[emitterID]._pad[0] = emitterRayQueryRecords[emitterID]._pad[1] = 0u;
+               fillsBoxCount += ref.fillsOBB ? 1u : 0u;
             }
-            m_creation.logger.log(
-               "OBB two-ray NEE: %u emitters over %zu per-geometry TLASes (slots 1..%zu)", ILogger::ELL_INFO, uint32_t(emitterInstanceRefs.size()), blasToSlot.size(), blasToSlot.size());
+            m_creation.logger.log("OBB two-ray NEE: %u emitters over %zu per-geometry TLASes (slots 1..%zu), %u of them fill their box (no ray 1)",
+               ILogger::ELL_INFO, uint32_t(emitterInstanceRefs.size()), blasToSlot.size(), blasToSlot.size(), fillsBoxCount);
          }
       }
 
@@ -710,7 +737,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
       // Upload the light tree before filling the UBO, since the UBO carries the buffer's BDA.
       if (!params.lightTree.wideNodes.empty())
       {
-         static_assert(sizeof(SLightTreeWideNode) == 32);
+         static_assert(sizeof(SLightTreeWideNode) == 16 + 16 * SLightTreeWideNode::ChildTaps);
          IGPUBuffer::SCreationParams nodeBufferCreationParams = {};
          nodeBufferCreationParams.size                        = sizeof(SLightTreeWideNode) * params.lightTree.wideNodes.size();
          nodeBufferCreationParams.usage                       = BasicBufferUsages | buffer_usage_e::EUF_STORAGE_BUFFER_BIT | buffer_usage_e::EUF_TRANSFER_DST_BIT;
@@ -719,8 +746,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
          if (params.lightTreeNodes)
             params.lightTreeNodes->setObjectDebugName("Light Tree Wide Nodes");
       }
-      // Upload the emitter table (one entry per emitter, indexed by the dense emitterID, the value
-      // the per-geometry aux map resolves a hit to, NOT instanceCustomIndex which is now a base).
+      // the emitter table, indexed by emitterID
       if (!emitterLeaves.empty())
       {
          static_assert(sizeof(SEmitterGPU) == 48);
@@ -731,8 +757,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
             assert(leaf.emitterID < gpuEmitters.size());
             SEmitterGPU& e = gpuEmitters[leaf.emitterID];
             e.radiance     = leaf.radiance;
-            // What resolveHitKey() yields for a hit on this emitter: the emitter ID (OBB, map already
-            // remapped) or the selection-order triangle index (PerTriangle, base + PrimitiveIndex).
+            // resolveHitKey() of a hit on it: the emitter ID (OBB) or the selection-order triangle index (PerTriangle)
             e.hitKey  = (m_leafMode == ELightLeafMode::PerTriangle) ? sel : leaf.emitterID;
             e.bboxMin = leaf.worldAABB.minVx;
             e.bboxMax = leaf.worldAABB.maxVx;
@@ -831,30 +856,13 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
          if (params.aliasPdf)
             params.aliasPdf->setObjectDebugName("Alias PDF");
       }
-      // Upload per-internal-node alias tables (one contiguous buffer, four sections back-to-back).
-      // Section sizes are derived in the shader from lightTreeFirstLeafIndex + subtreeAliasTotalEntries.
-      if (params.lightTree.subtreeAliasOffsets.size() > 1u && !params.lightTree.subtreeAliasEntries.empty())
+      // per-internal-node alias tables, one SSubtreeAliasEntry per (internal depth, padded leaf)
+      if (!params.lightTree.subtreeAliasEntries.empty())
       {
-         const uint32_t numInternal  = uint32_t(params.lightTree.subtreeLeafBases.size());
-         const uint32_t totalEntries = uint32_t(params.lightTree.subtreeAliasEntries.size());
-         assert(params.lightTree.subtreeAliasOffsets.size() == size_t(numInternal) + 1u);
-         assert(params.lightTree.subtreeAliasPdfs.size() == totalEntries);
-
-         const size_t          bytes = sizeof(uint32_t) * (size_t(numInternal + 1u) + size_t(numInternal) + size_t(totalEntries) + size_t(totalEntries));
-         std::vector<uint32_t> concat(bytes / sizeof(uint32_t));
-         uint32_t*             dst = concat.data();
-         std::memcpy(dst, params.lightTree.subtreeAliasOffsets.data(), sizeof(uint32_t) * (numInternal + 1u));
-         dst += numInternal + 1u;
-         std::memcpy(dst, params.lightTree.subtreeLeafBases.data(), sizeof(uint32_t) * numInternal);
-         dst += numInternal;
-         std::memcpy(dst, params.lightTree.subtreeAliasEntries.data(), sizeof(uint32_t) * totalEntries);
-         dst += totalEntries;
-         std::memcpy(dst, params.lightTree.subtreeAliasPdfs.data(), sizeof(float) * totalEntries);
-
          IGPUBuffer::SCreationParams subtreeParams = {};
-         subtreeParams.size                        = bytes;
+         subtreeParams.size                        = sizeof(SSubtreeAliasEntry) * params.lightTree.subtreeAliasEntries.size();
          subtreeParams.usage                       = BasicBufferUsages | buffer_usage_e::EUF_STORAGE_BUFFER_BIT | buffer_usage_e::EUF_TRANSFER_DST_BIT;
-         m_creation.utilities->createFilledDeviceLocalBufferOnDedMem(SIntendedSubmitInfo { .queue = m_creation.graphicsQueue }, std::move(subtreeParams), concat.data()).move_into(params.subtreeAlias);
+         m_creation.utilities->createFilledDeviceLocalBufferOnDedMem(SIntendedSubmitInfo { .queue = m_creation.graphicsQueue }, std::move(subtreeParams), params.lightTree.subtreeAliasEntries.data()).move_into(params.subtreeAlias);
          if (params.subtreeAlias)
             params.subtreeAlias->setObjectDebugName("Subtree Alias");
       }
@@ -869,8 +877,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
          if (params.quantQuality)
             params.quantQuality->setObjectDebugName("Quantization Quality");
       }
-      // Host-visible debug-probe buffer (SDebugProbe). CPU writes via setProbe()
-      // become visible to the GPU next frame; no explicit barrier needed thanks to coherent mapping.
+      // host-coherent SDebugProbe, setProbe() writes reach the GPU next frame without a barrier
       {
          IGPUBuffer::SCreationParams probeCreationParams = {};
          probeCreationParams.size                        = sizeof(SDebugProbe);
@@ -890,16 +897,16 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                m_debugProbeMapped->normal          = m_probeNormal;
                m_debugProbeMapped->descentLeafHeap = ~0u;
                std::fill(std::begin(m_debugProbeMapped->neeStats), std::end(m_debugProbeMapped->neeStats), 0u);
+               m_debugProbeMapped->neeVarianceCount = 0u;
+               std::fill(std::begin(m_debugProbeMapped->neeSum), std::end(m_debugProbeMapped->neeSum), 0.f);
+               std::fill(std::begin(m_debugProbeMapped->neeSumSq), std::end(m_debugProbeMapped->neeSumSq), 0.f);
                params.debugProbe = std::move(probeBuf);
                if (params.debugProbe)
                   params.debugProbe->setObjectDebugName("Debug Probe");
             }
          }
       }
-      // Host-coherent float[numEmittersActual] of per-emitter NEE backward pdfs
-      // against the current probe. Recomputed by setProbe(). Lives alongside
-      // the host-coherent debug-probe buffer so the gizmo refresh path doesn't
-      // need a fence/barrier dance.
+      // host-coherent per-emitter backward pdfs at the probe, recomputed by setProbe()
       const uint32_t numEmittersActual = params.lightTree.numLeavesActual;
       if (numEmittersActual > 0)
       {
@@ -918,8 +925,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
                m_probeDebugPdfsMapped = static_cast<float*>(alloc.memory->getMappedPointer());
                m_probeDebugPdfsCount  = numEmittersActual;
                m_lightTreeForProbe    = &params.lightTree;
-               // Initial fill against the current probe so the first frame already
-               // has correct values.
+               // filled now so the first frame is already correct
                computePerEmitterBackwardPdfCPU(params.lightTree, m_probePoint, m_probeNormal, std::span<float>(m_probeDebugPdfsMapped, m_probeDebugPdfsCount));
                updateProbeDerived();
                params.probeDebugPdfs = std::move(pdfsBuf);
@@ -928,9 +934,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
             }
          }
       }
-      // Host-coherent float[tree.nodes.size()] of per-heap-node cumulative descent
-      // pdf against the current probe; the debug viz tints each cluster box by it.
-      // Same coherent-mapping pattern as the per-emitter buffer above.
+      // host-coherent per-heap-node cumulative descent pdf at the probe, the debug viz tints clusters by it
       const uint32_t numTreeNodes = uint32_t(params.lightTree.nodes.size());
       if (numTreeNodes > 0)
       {
@@ -974,7 +978,6 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
          uniforms.init.pAliasPdf                   = params.aliasPdf ? params.aliasPdf->getDeviceAddress() : 0;
          uniforms.init.aliasTableSize              = params.lightTree.aliasTableSize;
          uniforms.init.pSubtreeAlias               = params.subtreeAlias ? params.subtreeAlias->getDeviceAddress() : 0;
-         uniforms.init.subtreeAliasTotalEntries    = uint32_t(params.lightTree.subtreeAliasEntries.size());
          uniforms.init.pDebugProbe                 = params.debugProbe ? params.debugProbe->getDeviceAddress() : 0;
          uniforms.init.pProbeDebugPdfs             = params.probeDebugPdfs ? params.probeDebugPdfs->getDeviceAddress() : 0;
          uniforms.init.pNodePdfs                   = params.nodePdfs ? params.nodePdfs->getDeviceAddress() : 0;
@@ -990,8 +993,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
       const auto     handleSizeAligned = nbl::core::alignUp(HandleSize, limits.shaderGroupHandleAlignment);
       for (uint8_t i = 0; i < SBTCount; i++)
       {
-         // Slots [0,RenderModeCount) are the real render modes; the trailing BeautyVariantCount slots
-         // are the Beauty MIS-mode variants. Both feed one converter pass via tmpBuffers.sbts.
+         // render modes first, then the Beauty variants, all in one converter pass
          auto* const pipeline        = (i < RenderModeCount) ? params.pipelines[i].get() : params.beautyVariantPipelines[i - RenderModeCount].get();
          const auto  hitHandles      = pipeline->getHitHandles();
          const auto  missHandles     = pipeline->getMissHandles();
@@ -1267,11 +1269,7 @@ core::smart_refctd_ptr<CScene> CRenderer::createScene(CScene::SCreationParams&& 
       return nullptr;
    }
    auto scene = core::smart_refctd_ptr<CScene>(new CScene(std::move(params)), core::dont_grab);
-   // `params` (with its SLightTree) was just moved into the scene, so the probe's
-   // borrowed tree pointer set during buffer setup now aims at a moved-from local.
-   // Repoint it at the scene-owned tree (stable for the scene's lifetime), without
-   // this, every setProbe() after load reads an empty moved-from tree and the
-   // per-emitter pdf recompute silently no-ops (probe appears frozen).
+   // params moved into the scene, so repoint the probe's tree at the scene-owned copy
    if (scene && (m_probeDebugPdfsMapped || m_nodePdfsMapped))
       m_lightTreeForProbe = &scene->getLightTree();
    return scene;
@@ -1300,8 +1298,7 @@ auto CRenderer::render(CSession* session, const STimingScope& timing) -> SSubmit
 
    if (timing.queryPool)
    {
-      // Vulkan requires queries to be reset before each write. Two single-slot
-      // resets handle both adjacent and non-adjacent (start, end) indices.
+      // queries must be reset before each write, one slot each so start and end need not be adjacent
       cb->resetQueryPool(timing.queryPool, timing.startQueryIdx, 1);
       cb->resetQueryPool(timing.queryPool, timing.endQueryIdx, 1);
       cb->writeTimestamp(PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT, timing.queryPool, timing.startQueryIdx);
@@ -1311,72 +1308,151 @@ auto CRenderer::render(CSession* session, const STimingScope& timing) -> SSubmit
    const auto        mode             = sessionParams.mode;
    const auto&       sessionResources = session->getActiveResources();
    const auto        renderSize       = sessionParams.uniforms.renderSize;
-   // Deferred NEE: NEE-only or Both Beauty on single-layer sensors.
    const uint32_t sessionLastPathDepth = uint32_t(sessionResources.currentSensorState.lastPathDepth);
-   const uint32_t deferredBounceCap    = (m_misMode == CSession::MisMode::NEEOnly) ? 1u : sessionLastPathDepth;
-   const bool     deferredNEE = m_deferredMode == DeferredNEEMode::Batched && mode == CSession::RenderMode::Beauty && (m_misMode == CSession::MisMode::NEEOnly || m_misMode == CSession::MisMode::Both) &&
+   // wavefront: Both Beauty on single-layer sensors; NEE-only always runs the megakernel
+   const bool wavefrontActive = m_architecture == PathArchitecture::Wavefront && mode == CSession::RenderMode::Beauty && m_misMode == CSession::MisMode::Both &&
       sessionParams.type != CSession::sensor_type_e::Env;
    // one-shot log so the fallback is diagnosable instead of silent
-   if (m_deferredMode != DeferredNEEMode::Inline && (deferredNEE != m_neeDeferredActive || m_deferredModeRequestedLast != m_deferredMode))
-      getLogger().log("Deferred NEE %s (deferredMode=%u renderMode=%u misMode=%u envSensor=%u pathDepth=%u)",
-         deferredNEE ? ILogger::ELL_INFO : ILogger::ELL_WARNING,
-         deferredNEE ? "ACTIVE" : "INACTIVE, falling back to inline",
-         uint32_t(m_deferredMode),
+   if (m_architecture != PathArchitecture::Megakernel && (wavefrontActive != m_wavefrontActiveLast || m_architectureRequestedLast != m_architecture))
+      getLogger().log("Wavefront %s (architecture=%u renderMode=%u misMode=%u envSensor=%u pathDepth=%u)",
+         wavefrontActive ? ILogger::ELL_INFO : ILogger::ELL_WARNING,
+         wavefrontActive ? "ACTIVE" : "INACTIVE, falling back to the megakernel",
+         uint32_t(m_architecture),
          uint32_t(mode),
          uint32_t(m_misMode),
          uint32_t(sessionParams.type == CSession::sensor_type_e::Env),
          sessionLastPathDepth);
-   m_neeDeferredActive           = deferredNEE;
-   m_deferredModeRequestedLast   = m_deferredMode;
-   const uint32_t neeBandsWanted = core::min(m_neeBandCount, uint32_t(renderSize.y));
-   const uint32_t neeBandHeight  = (uint32_t(renderSize.y) + neeBandsWanted - 1u) / neeBandsWanted;
-   // recomputed from the rounded-up height so the last band can't start past the screen
-   const uint32_t neeBandCount = (uint32_t(renderSize.y) + neeBandHeight - 1u) / neeBandHeight;
-   if (deferredNEE)
+   m_wavefrontActiveLast             = wavefrontActive;
+   m_architectureRequestedLast   = m_architecture;
+   const uint32_t pixelCount = uint32_t(renderSize.x) * uint32_t(renderSize.y);
+   // Both pool in whole extend rows: scale x resident invocations, or with scale 0 every ticket of the frame (fixed iterations: enough for them to retire every ticket)
+   const uint64_t wavefrontTickets    = uint64_t(pixelCount) * m_maxSppPerDispatch;
+   const uint32_t wavefrontFixedIters = core::max((uint32_t(NBL_WAVEFRONT_ITERATIONS) + 1u) & ~1u, 2u);
+   const uint64_t wavefrontFramePool  = NBL_WAVEFRONT_ITERATIONS != 0 ? (wavefrontTickets * core::max(sessionLastPathDepth, 1u) + wavefrontFixedIters - 1u) / wavefrontFixedIters : wavefrontTickets;
+   const uint32_t wavefrontPoolSize   = core::roundUp<uint32_t>(NBL_WAVEFRONT_POOL_SCALE != 0 ?
+      m_creation.utilities->getLogicalDevice()->getPhysicalDevice()->getLimits().maxResidentInvocations * NBL_WAVEFRONT_POOL_SCALE : uint32_t(wavefrontFramePool), WavefrontExtendTraces::Width);
+   SWavefrontPoolContext wavefrontContext = {};
+   if (wavefrontActive)
    {
-      const uint64_t neededSize = uint64_t(renderSize.x) * neeBandHeight * (NeeDeferredHeaderTaps + uint64_t(deferredBounceCap) * NeeDeferredBounceTaps) * NeeDeferredTapSize;
-      if (!m_neeRequests || m_neeRequests->getSize() < neededSize)
+      auto ensureBuffer =[&](core::smart_refctd_ptr<IGPUBuffer>& buf, const uint64_t size, const char* name, const core::bitflag<IGPUBuffer::E_USAGE_FLAGS> extraUsage = IGPUBuffer::EUF_NONE) -> bool
       {
+         if (buf && buf->getSize() >= size)
+            return true;
          auto* const device = m_creation.utilities->getLogicalDevice();
          // in-flight frames still hold the old buffer's raw BDA address; drain before swapping
-         if (m_neeRequests)
+         if (buf)
             device->waitIdle();
-         auto requestBuf = device->createBuffer({ { .size = neededSize,
-            .usage = IGPUBuffer::EUF_STORAGE_BUFFER_BIT | IGPUBuffer::EUF_SHADER_DEVICE_ADDRESS_BIT | IGPUBuffer::EUF_INDIRECT_BUFFER_BIT | IGPUBuffer::EUF_TRANSFER_DST_BIT } });
-         if (requestBuf)
+         buf         = nullptr;
+         auto newBuf = device->createBuffer({ { .size = size, .usage = extraUsage | IGPUBuffer::EUF_STORAGE_BUFFER_BIT | IGPUBuffer::EUF_SHADER_DEVICE_ADDRESS_BIT } });
+         if (newBuf)
          {
-            requestBuf->setObjectDebugName("Deferred NEE Requests");
-            auto reqs = requestBuf->getMemoryReqs();
+            newBuf->setObjectDebugName(name);
+            auto reqs = newBuf->getMemoryReqs();
             reqs.memoryTypeBits &= device->getPhysicalDevice()->getDeviceLocalMemoryTypeBits();
-            if (device->allocate(reqs, { requestBuf.get(), IDeviceMemoryAllocation::EMAF_DEVICE_ADDRESS_BIT }).isValid())
-               m_neeRequests = std::move(requestBuf);
+            if (device->allocate(reqs, { newBuf.get(), IDeviceMemoryAllocation::EMAF_DEVICE_ADDRESS_BIT }).isValid())
+               buf = std::move(newBuf);
          }
-         if (!m_neeRequests)
+         if (!buf)
          {
-            getLogger().log("Failed to create the Deferred NEE request buffer (%llu bytes)!", ILogger::ELL_ERROR, neededSize);
+            getLogger().log("Failed to create the %s buffer (%llu bytes)!", ILogger::ELL_ERROR, name, size);
+            return false;
+         }
+         getLogger().log("%s buffer: %llu MB", ILogger::ELL_INFO, name, size >> 20);
+         return true;
+      };
+      // poolSize entries per stream
+      const uint64_t slotCount        = uint64_t(wavefrontPoolSize);
+      const uint64_t finishedPerPixel = uint64_t(WavefrontFinishedSamples::CapacityPerSpp) * m_maxSppPerDispatch;
+      // the append buffer allocation: headers, tickets, frame stats, then the emission and NEE refs
+      const uint64_t ticketsOffset      = WavefrontAppendBuffers::HeaderCount * sizeof(SWavefrontAppendHeader);
+      const uint64_t frameStatsOffset   = core::roundUp<uint64_t>(ticketsOffset + sizeof(SWavefrontTickets), alignof(SWavefrontFrameStats));
+      const uint64_t emissionRefsOffset = core::roundUp<uint64_t>(frameStatsOffset + sizeof(SWavefrontFrameStats), alignof(SWavefrontEmissionRef));
+      const uint64_t neeRefsOffset      = emissionRefsOffset + slotCount * sizeof(SWavefrontEmissionRef);
+      if (!ensureBuffer(m_wavefrontHits, slotCount * sizeof(SWavefrontHitRecord), "Wavefront Hit Records"))
+         return {};
+      // E0 and E1
+      if (!ensureBuffer(m_wavefrontPaths, 2ull * slotCount * WavefrontPathRef::PathSize, "Wavefront Path Streams"))
+         return {};
+      if (!ensureBuffer(m_wavefrontDone, slotCount * WavefrontPathRef::PathSize, "Wavefront Done Paths"))
+         return {};
+      if (!ensureBuffer(m_wavefrontAppendBuffers, neeRefsOffset + slotCount * sizeof(SWavefrontNeeRef), "Wavefront Append Buffers", IGPUBuffer::EUF_INDIRECT_BUFFER_BIT))
+         return {};
+      if (!ensureBuffer(m_wavefrontPixelCounters, uint64_t(pixelCount) * sizeof(SWavefrontPixelCounters), "Wavefront Pixel Counters"))
+         return {};
+      if (!ensureBuffer(m_wavefrontFinishedSamples, uint64_t(pixelCount) * finishedPerPixel * sizeof(SWavefrontFinishedSample), "Wavefront Finished Samples"))
+         return {};
+      if (!ensureBuffer(m_wavefrontContext, sizeof(SWavefrontPoolContext), "Wavefront Pool Context", core::bitflag(IGPUBuffer::EUF_TRANSFER_DST_BIT) | IGPUBuffer::EUF_INLINE_UPDATE_VIA_CMDBUF))
+         return {};
+      if (!ensureBuffer(m_wavefrontExtendTraces, 2ull * sizeof(SWavefrontExtendTraceArgs), "Wavefront Extend Traces", core::bitflag(IGPUBuffer::EUF_TRANSFER_DST_BIT) | IGPUBuffer::EUF_INLINE_UPDATE_VIA_CMDBUF | IGPUBuffer::EUF_INDIRECT_BUFFER_BIT))
+         return {};
+      // host-readable, the prep kernel writes it through BDA, so no copy pass
+      if (!m_wavefrontStats)
+      {
+         auto* const device   = m_creation.utilities->getLogicalDevice();
+         auto        statsBuf = device->createBuffer({ { .size = SCachedConstructionParams::FramesInFlight * sizeof(SWavefrontFrameStats), .usage = core::bitflag(IGPUBuffer::EUF_STORAGE_BUFFER_BIT) | IGPUBuffer::EUF_SHADER_DEVICE_ADDRESS_BIT } });
+         if (statsBuf)
+         {
+            auto reqs = statsBuf->getMemoryReqs();
+            reqs.memoryTypeBits &= device->getPhysicalDevice()->getDownStreamingMemoryTypeBits();
+            auto alloc = device->allocate(reqs, { statsBuf.get(), IDeviceMemoryAllocation::EMAF_DEVICE_ADDRESS_BIT });
+            if (alloc.isValid() && alloc.memory->map({ .offset = 0, .length = reqs.size }))
+            {
+               statsBuf->setObjectDebugName("Wavefront Frame Stats");
+               m_wavefrontStatsMemory = alloc.memory.get();
+               m_wavefrontStatsMapped = static_cast<const SWavefrontFrameStats*>(alloc.memory->getMappedPointer());
+               m_wavefrontStats       = std::move(statsBuf);
+            }
+         }
+         if (!m_wavefrontStats)
+         {
+            getLogger().log("Failed to create the Wavefront Frame Stats readback buffer!", ILogger::ELL_ERROR);
             return {};
          }
-         getLogger().log("Deferred NEE request buffer: %llu MB", ILogger::ELL_INFO, neededSize >> 20);
       }
+      const uint64_t appendBuffers      = m_wavefrontAppendBuffers->getDeviceAddress();
+      wavefrontContext.pathStreams      = m_wavefrontPaths->getDeviceAddress();
+      wavefrontContext.hitRecords       = m_wavefrontHits->getDeviceAddress();
+      wavefrontContext.doneStream       = m_wavefrontDone->getDeviceAddress();
+      wavefrontContext.appendHeaders    = appendBuffers;
+      wavefrontContext.tickets          = appendBuffers + ticketsOffset;
+      wavefrontContext.frameStats       = appendBuffers + frameStatsOffset;
+      wavefrontContext.emissionRefs     = appendBuffers + emissionRefsOffset;
+      wavefrontContext.neeRefs          = appendBuffers + neeRefsOffset;
+      wavefrontContext.pixelCounters    = m_wavefrontPixelCounters->getDeviceAddress();
+      wavefrontContext.finishedSamples  = m_wavefrontFinishedSamples->getDeviceAddress();
+      wavefrontContext.extendTraces     = m_wavefrontExtendTraces->getDeviceAddress();
+      wavefrontContext.poolSize         = wavefrontPoolSize;
+      wavefrontContext.pixelCount       = pixelCount;
+      wavefrontContext.finishedPerPixel = uint32_t(finishedPerPixel);
+      wavefrontContext.ticketsPerFrame  = pixelCount * m_maxSppPerDispatch;
    }
+   // carried-over paths are only valid for the same pool layout, buffers and a pool run last frame
+   size_t wavefrontPoolKey = 0;
+   if (wavefrontActive)
+   {
+      core::hash_combine(wavefrontPoolKey, wavefrontContext.pathStreams);
+      core::hash_combine(wavefrontPoolKey, wavefrontContext.finishedSamples);
+      core::hash_combine(wavefrontPoolKey, (uint64_t(wavefrontPoolSize) << 32) | pixelCount);
+      core::hash_combine(wavefrontPoolKey, (uint64_t(m_maxSppPerDispatch) << 32) | (uint64_t(m_useAliasNEE) << 8) | uint64_t(m_sampler));
+   }
+   const bool wavefrontPoolReset = wavefrontPoolKey != m_wavefrontPoolKey;
+   m_wavefrontPoolKey            = wavefrontPoolKey;
    // m_misMode + m_useAliasNEE only affect Beauty.
-   const auto* const pipeline = scene->getPipeline(mode, m_misMode, m_useAliasNEE, m_sampler, deferredNEE);
+   const auto* const pipeline = scene->getPipeline(mode, m_misMode, m_useAliasNEE, m_sampler, wavefrontActive);
 
    bool success;
-   // push constants
-   // Outside the switch because the deferred NEE compute passes re-push this same PC under ESS_COMPUTE.
+   // push constants, outside the switch because the wavefront compute stages re-push them
    SBeautyPushConstants beautyPC = {};
+   // the frame's effective dynamics, the single source for the shaders and the session's progress
+   SSensorDynamics dynForRender = sessionResources.currentSensorState;
+   // bench mode forces a fresh frame so the work does not depend on accumulated samples
+   if (timing.forceFreshFrame)
+      dynForRender.keepAccumulating = 0;
+   else if (timing.forceAccumulate)
+      dynForRender.keepAccumulating = 1;
+   if (timing.maxSPPOverride != 0u)
+      dynForRender.maxSPP = timing.maxSPPOverride;
    {
-      // Bench mode forces a fresh-start frame so the shader always does work,
-      // independent of how much sample accumulation the session built up.
-      SSensorDynamics dynForRender = sessionResources.currentSensorState;
-      if (timing.forceFreshFrame)
-         dynForRender.keepAccumulating = 0;
-      else if (timing.forceAccumulate)
-         dynForRender.keepAccumulating = 1;
-      if (timing.maxSPPOverride != 0u)
-         dynForRender.maxSPP = timing.maxSPPOverride;
-
       success = true;
       switch (mode)
       {
@@ -1391,13 +1467,12 @@ auto CRenderer::render(CSession* session, const STimingScope& timing) -> SSubmit
                SBeautyPushConstants& pc = beautyPC;
                pc.sensorDynamics        = dynForRender;
                // TODOs
-               pc.__16BitData.rrThroughputWeights = hlsl::promote<hlsl::float16_t3>(hlsl::numeric_limits<hlsl::float16_t>::max); // always pass RR, later LumaConversionCoeffs
+               pc.__16BitData.rrThroughputWeights = hlsl::float16_t3(hlsl::float16_t(0.2126f), hlsl::float16_t(0.7152f), hlsl::float16_t(0.0722f));
                pc.__16BitData.maxSppPerDispatch   = m_maxSppPerDispatch;
-               pc.pNeeRequests                    = deferredNEE ? m_neeRequests->getDeviceAddress() : 0ull;
-               // alias-vs-tree is now a compiled Beauty variant (NBL_NEE_USE_ALIAS), picked via
-               // getPipeline(mode, m_misMode, m_useAliasNEE) above, no longer a push constant.
-               // Batched pushes per (wave, band) round in its own branch.
-               if (!deferredNEE)
+               // wavefront Both: every kernel finds its buffers through the pool context
+               pc.pWavefrontContext = wavefrontActive ? m_wavefrontContext->getDeviceAddress() : 0ull;
+               // the wavefront pushes per stage in its own branch
+               if (!wavefrontActive)
                   success = cb->pushConstants(pipeline->getLayout(), hlsl::ShaderStage::ESS_ALL_RAY_TRACING, 0, sizeof(pc), &pc);
                break;
             }
@@ -1416,8 +1491,7 @@ auto CRenderer::render(CSession* session, const STimingScope& timing) -> SSubmit
 
    // barrier against previous usages of accumulation targets (so that RMW cycles sync up properly)
    {
-      // COMPUTE included on both sides: in deferred-NEE frames the previous frame's resolve pass wrote
-      // beauty/cascades from compute, and this frame's resolve will RMW them again.
+      // COMPUTE on both sides: the wavefront resolve read-modify-writes the accumulation images
       constexpr auto raytracingStages = PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT | PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT;
       using image_barrier_t           = IGPUCommandBuffer::SPipelineBarrierDependencyInfo::image_barrier_t;
       core::vector<image_barrier_t> barr;
@@ -1453,60 +1527,198 @@ auto CRenderer::render(CSession* session, const STimingScope& timing) -> SSubmit
       success = cb->pipelineBarrier(asset::EDF_NONE, { .imgBarriers = barr });
    }
 
-   // Batched traces per (wave, band) inside its own branch below.
-   if (!deferredNEE)
-      success = success && cb->traceRays(scene->getSBT(mode, m_misMode, m_useAliasNEE, m_sampler, deferredNEE), renderSize.x, renderSize.y, sessionParams.type != CSession::sensor_type_e::Env ? 1 : 6);
+   // the wavefront traces per iteration inside its own branch below.
+   if (!wavefrontActive)
+      success = success && cb->traceRays(scene->getSBT(mode, m_misMode, m_useAliasNEE, m_sampler, wavefrontActive), renderSize.x, renderSize.y, sessionParams.type != CSession::sensor_type_e::Env ? 1 : 6);
 
    const uint8_t samplerSlot = (m_useAliasNEE ? uint8_t(CSession::LightSampler::Count) : uint8_t(0)) + uint8_t(m_sampler);
-   const uint8_t misSlot     = m_misMode == CSession::MisMode::Both ? 1 : 0;
 
-   if (deferredNEE)
+   if (wavefrontActive)
    {
-      constexpr asset::SMemoryBarrier rtToCompute[1] = { { .srcStageMask = PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT,
-         .srcAccessMask                                                  = ACCESS_FLAGS::SHADER_WRITE_BITS,
-         .dstStageMask                                                   = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT,
-         .dstAccessMask                                                  = ACCESS_FLAGS::SHADER_READ_BITS | ACCESS_FLAGS::SHADER_WRITE_BITS } };
-      // the next round's raygen rewrites the slots the fused pass just read
-      constexpr asset::SMemoryBarrier computeToTrace[1] = { { .srcStageMask = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT,
-         .srcAccessMask                                                     = ACCESS_FLAGS::SHADER_WRITE_BITS,
-         .dstStageMask                                                      = PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT | PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT,
-         .dstAccessMask                                                     = ACCESS_FLAGS::SHADER_READ_BITS | ACCESS_FLAGS::SHADER_WRITE_BITS } };
-
-      auto* const              neePipeline   = m_construction.neeDeferredPipelines[samplerSlot * 2 + misSlot].get();
-      auto* const              computeLayout = m_construction.neeDeferredLayout.get();
+      auto* const              computeLayout = m_construction.wavefrontLayout.get();
       const IGPUDescriptorSet* sets[2]       = { sessionParams.scene->getDescriptorSet(), sessionImmutables.ds.get() };
-      success                                = success && cb->bindComputePipeline(neePipeline);
+      success                                = success && cb->bindComputePipeline(m_construction.wavefrontInitPipeline.get());
       success                                = success && cb->bindDescriptorSets(EPBP_COMPUTE, computeLayout, 0, 2, sets);
 
-      // (wave, band) rounds reuse the single band-sized request buffer; output matches inline at
-      // maxSppPerDispatch=1 (fresh per-wave rng stream)
-      const auto&    sbt                     = scene->getSBT(mode, m_misMode, m_useAliasNEE, m_sampler, deferredNEE);
-      const uint32_t tilesX                  = (uint32_t(renderSize.x) + 7u) / 8u;
-      beautyPC.__16BitData.maxSppPerDispatch = 1;
-      for (uint32_t wave = 0; wave < m_maxSppPerDispatch && success; wave++)
+      // 4 stages per iteration + resolve
+      const auto&    sbt        = scene->getSBT(mode, m_misMode, m_useAliasNEE, m_sampler, wavefrontActive);
+      constexpr uint32_t ResolveTile = WavefrontKernels::ResolveTileSize;
+      static_assert(ResolveTile * ResolveTile == WavefrontKernels::WorkgroupSize);
+      const uint32_t tileGroups = ((uint32_t(renderSize.x) + ResolveTile - 1u) / ResolveTile) * ((uint32_t(renderSize.y) + ResolveTile - 1u) / ResolveTile);
+      uint32_t   stageQuery = timing.stageQueryIdx;
+      const auto stamp      = [&](const PIPELINE_STAGE_FLAGS stage) -> void
       {
-         if (wave)
-            beautyPC.sensorDynamics.keepAccumulating = 1;
-         for (uint32_t band = 0; band < neeBandCount && success; band++)
+         if (timing.queryPool && stageQuery < timing.stageQueryIdx + timing.stageQueryCapacity)
          {
-            const uint32_t bandY0 = band * neeBandHeight;
-            const uint32_t bandH  = core::min(neeBandHeight, uint32_t(renderSize.y) - bandY0);
-            beautyPC.tileOffsetY  = bandY0;
-            beautyPC.tileHeight   = bandH;
-            // unconditional: the first round must also wait on the previous frame's last fused pass
-            // (same slot addresses; the frame-top barrier covers images only)
-            success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = computeToTrace });
-            success = success && cb->pushConstants(pipeline->getLayout(), hlsl::ShaderStage::ESS_ALL_RAY_TRACING, 0, sizeof(beautyPC), &beautyPC);
-            success = success && cb->traceRays(sbt, renderSize.x, bandH, 1);
-            success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = rtToCompute });
-            success = success && cb->pushConstants(computeLayout, hlsl::ShaderStage::ESS_COMPUTE, 0, sizeof(beautyPC), &beautyPC);
-            success = success && cb->dispatch(tilesX * ((bandH + 7u) / 8u), 1, 1);
+            cb->resetQueryPool(timing.queryPool, stageQuery, 1);
+            cb->writeTimestamp(stage, timing.queryPool, stageQuery);
          }
+         stageQuery++;
+      };
+      {
+         auto* const emissionPipeline   = m_construction.wavefrontEmissionPipelines[samplerSlot].get();
+         auto* const neeSamplePipeline = m_construction.wavefrontNeeSamplePipelines[samplerSlot].get();
+         auto* const prepPipeline       = m_construction.wavefrontPrepPipeline.get();
+         // every stage reads the previous stage's append buffers as storage and their launch sizes as indirect args
+         constexpr asset::SMemoryBarrier stageToStage[1] = { { .srcStageMask = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT | PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT,
+            .srcAccessMask                                                  = ACCESS_FLAGS::SHADER_WRITE_BITS,
+            .dstStageMask                                                   = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT | PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT | PIPELINE_STAGE_FLAGS::DISPATCH_INDIRECT_COMMAND_BIT,
+            .dstAccessMask                                                  = ACCESS_FLAGS::SHADER_READ_BITS | ACCESS_FLAGS::SHADER_WRITE_BITS | ACCESS_FLAGS::INDIRECT_COMMAND_READ_BIT } };
+         // the context and extend trace updates must wait for last frame's readers, and this frame's readers for the updates
+         constexpr asset::SMemoryBarrier readsToUpdate[1] = { { .srcStageMask = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT | PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT | PIPELINE_STAGE_FLAGS::DISPATCH_INDIRECT_COMMAND_BIT,
+            .srcAccessMask                                                   = ACCESS_FLAGS::SHADER_READ_BITS | ACCESS_FLAGS::SHADER_WRITE_BITS | ACCESS_FLAGS::INDIRECT_COMMAND_READ_BIT,
+            .dstStageMask                                                    = PIPELINE_STAGE_FLAGS::ALL_TRANSFER_BITS,
+            .dstAccessMask                                                   = ACCESS_FLAGS::TRANSFER_WRITE_BIT } };
+         // the prep, regen and extend shaders also write the dimensions of the updated extend launches
+         constexpr asset::SMemoryBarrier updateToReads[1] = { { .srcStageMask = PIPELINE_STAGE_FLAGS::ALL_TRANSFER_BITS,
+            .srcAccessMask                                                   = ACCESS_FLAGS::TRANSFER_WRITE_BIT,
+            .dstStageMask                                                    = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT | PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT | PIPELINE_STAGE_FLAGS::DISPATCH_INDIRECT_COMMAND_BIT,
+            .dstAccessMask                                                   = ACCESS_FLAGS::SHADER_READ_BITS | ACCESS_FLAGS::SHADER_WRITE_BITS | ACCESS_FLAGS::INDIRECT_COMMAND_READ_BIT } };
+         const auto headerArgs = [&](const uint32_t header) -> asset::SBufferBinding<const IGPUBuffer> { return { .offset = uint64_t(header) * sizeof(SWavefrontAppendHeader) + offsetof(SWavefrontAppendHeader, groupsX), .buffer = m_wavefrontAppendBuffers }; };
+         const auto computePC = [&]() -> bool { return cb->pushConstants(computeLayout, hlsl::ShaderStage::ESS_COMPUTE, 0, sizeof(beautyPC), &beautyPC); };
+         const auto prep      = [&](const uint32_t stage) -> void
+         {
+            beautyPC.wavefrontStage = uint16_t(stage);
+            success              = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = stageToStage });
+            success              = success && cb->bindComputePipeline(prepPipeline);
+            success              = success && computePC();
+            success              = success && cb->dispatch(1, 1, 1);
+            success              = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = stageToStage });
+         };
+         const auto indirectStage = [&](IGPUComputePipeline* const stagePipeline, const uint32_t header) -> void
+         {
+            success = success && cb->bindComputePipeline(stagePipeline);
+            success = success && computePC();
+            success = success && cb->dispatchIndirect(headerArgs(header));
+            stamp(PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT);
+         };
+
+         // newest completed frame's stats; a frame f signals f+1, so it is done once the counter passes its index
+         {
+            const uint64_t completed = m_construction.semaphore->getCounterValue();
+            SWavefrontStatsSlot* newest = nullptr;
+            for (auto& slot : m_wavefrontStatsSlots)
+               if (slot.pending && slot.frameIx < completed && (!newest || slot.frameIx > newest->frameIx))
+                  newest = &slot;
+            if (newest)
+            {
+               const uint32_t slotIx = uint32_t(newest - m_wavefrontStatsSlots.data());
+               if (m_wavefrontStatsMemory->haveToMakeVisible())
+               {
+                  const ILogicalDevice::MappedMemoryRange range(m_wavefrontStatsMemory, slotIx * sizeof(SWavefrontFrameStats), sizeof(SWavefrontFrameStats), ILogicalDevice::MappedMemoryRange::align_non_coherent_tag);
+                  getDevice()->invalidateMappedMemoryRanges(1, &range);
+               }
+               const SWavefrontFrameStats& stats = m_wavefrontStatsMapped[slotIx];
+               if (!newest->clearFrame)
+                  m_wavefrontMeasured = { .poolKey = newest->poolKey, .iterations = newest->iterations, .issued = stats.ticketsIssued, .exhaustedIteration = stats.exhaustedIteration, .valid = true };
+               for (auto& slot : m_wavefrontStatsSlots)
+                  if (slot.frameIx <= newest->frameIx)
+                     slot.pending = false;
+            }
+         }
+
+         // adaptive: a frame only runs until regen has handed out its tickets, unfinished paths carry over; worst case (fill + drain) bootstraps
+         const uint32_t pathDepth     = core::max(sessionLastPathDepth, 1u);
+         const uint32_t tickets       = wavefrontContext.ticketsPerFrame;
+         const uint32_t poolRounds    = (tickets + wavefrontPoolSize - 1u) / wavefrontPoolSize;
+         // a frame-sized pool takes every ticket in iteration 0, so its paths end by iteration pathDepth-1 and reach their pixel's finished samples one regen later
+         const uint32_t worstCase     = poolRounds <= 1u ? pathDepth + 1u : (poolRounds + 1u) * pathDepth;
+         const bool     clearFrame    = wavefrontPoolReset || dynForRender.keepAccumulating == 0;
+         const bool     haveMeasured  = m_wavefrontMeasured.valid && m_wavefrontMeasured.poolKey == wavefrontPoolKey;
+         const bool     adaptive      = NBL_WAVEFRONT_ITERATIONS == 0 && !clearFrame && haveMeasured;
+         uint32_t       wantedIters   = worstCase;
+         if (NBL_WAVEFRONT_ITERATIONS != 0)
+            wantedIters = uint32_t(NBL_WAVEFRONT_ITERATIONS);
+         else if (adaptive && m_wavefrontMeasured.exhaustedIteration != WavefrontFrameStats::NotExhausted)
+            // shrink gradually: an early exhaustion can still leave the pool too full to take the next frame's tickets; the 7/8 step rounds down to even, rounding it up made 8 a fixed point
+            wantedIters = core::max(((m_wavefrontMeasured.iterations * 7u) / 8u) & ~1u, (m_wavefrontMeasured.exhaustedIteration + 3u) & ~1u);
+         else if (adaptive)
+            wantedIters = uint32_t((uint64_t(m_wavefrontMeasured.iterations) * tickets + core::max(m_wavefrontMeasured.issued, 1u) - 1u) / core::max(m_wavefrontMeasured.issued, 1u));
+         // even, the path streams ping-pong by iteration parity and every frame starts on E0
+         uint32_t iterations = core::min(core::max((wantedIters + 1u) & ~1u, 2u), MaxWavefrontIterations);
+         // growth hysteresis, shrinking is already gradual
+         if (adaptive && iterations > m_wavefrontIterations && iterations - m_wavefrontIterations <= 2u)
+            iterations = m_wavefrontIterations;
+         //if (iterations != m_wavefrontIterations || wavefrontPoolReset)
+         //   getLogger().log("Wavefront pool: %u slots, %u pixels x %u spp = %u tickets, pathDepth %u, %u iterations (wanted %u, worst case %u, measured issued %u exhausted at %d over %u)", ILogger::ELL_INFO,
+         //      wavefrontPoolSize, pixelCount, uint32_t(m_maxSppPerDispatch), tickets, pathDepth, iterations, wantedIters, worstCase,
+         //      m_wavefrontMeasured.issued, int32_t(m_wavefrontMeasured.exhaustedIteration), m_wavefrontMeasured.iterations);
+         m_wavefrontIterations       = iterations;
+         wavefrontContext.iterations = iterations;
+         wavefrontContext.hostStatsSlot = m_wavefrontStats->getDeviceAddress() + resourceIx * sizeof(SWavefrontFrameStats);
+         SWavefrontExtendTraceArgs extendTraces[2] = {};
+         {
+            const auto address = [](const auto& range) -> uint64_t { return range.buffer ? range.buffer->getDeviceAddress() + range.offset : 0ull; };
+            for (auto& trace : extendTraces)
+            {
+               trace.raygenShaderRecordAddress         = address(sbt.raygen);
+               trace.raygenShaderRecordSize            = sbt.raygen.size;
+               trace.missShaderBindingTableAddress     = address(sbt.miss.range);
+               trace.missShaderBindingTableSize        = sbt.miss.range.size;
+               trace.missShaderBindingTableStride      = sbt.miss.stride;
+               trace.hitShaderBindingTableAddress      = address(sbt.hit.range);
+               trace.hitShaderBindingTableSize         = sbt.hit.range.size;
+               trace.hitShaderBindingTableStride       = sbt.hit.stride;
+               trace.callableShaderBindingTableAddress = address(sbt.callable.range);
+               trace.callableShaderBindingTableSize    = sbt.callable.range.size;
+               trace.callableShaderBindingTableStride  = sbt.callable.stride;
+               // the frame-start prep writes the dimensions from the carried-over path counts
+               trace.width  = WavefrontExtendTraces::Width;
+               trace.height = 0u;
+               trace.depth  = 1u;
+            }
+         }
+         m_wavefrontStatsSlots[resourceIx] = { .frameIx = m_frameIx, .poolKey = wavefrontPoolKey, .iterations = iterations, .pending = true, .clearFrame = clearFrame };
+
+         success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = readsToUpdate });
+         success = success && cb->updateBuffer({ .offset = 0, .size = sizeof(wavefrontContext), .buffer = m_wavefrontContext }, &wavefrontContext);
+         success = success && cb->updateBuffer({ .offset = 0, .size = sizeof(extendTraces), .buffer = m_wavefrontExtendTraces }, extendTraces);
+         success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = updateToReads });
+
+         // a clear frame or a changed pool drops every carried-over path
+         beautyPC.wavefrontStage     = uint16_t(wavefrontPoolReset || dynForRender.keepAccumulating == 0 ? 1u : 0u);
+         beautyPC.wavefrontIteration = 0;
+         success              = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = stageToStage });
+         success              = success && cb->bindComputePipeline(m_construction.wavefrontInitPipeline.get());
+         success              = success && computePC();
+         success              = success && cb->dispatch((core::max(wavefrontPoolSize, pixelCount) + WavefrontKernels::WorkgroupSize - 1u) / WavefrontKernels::WorkgroupSize, 1, 1);
+         prep(WavefrontPrepStage::FrameStart);
+
+         for (uint32_t iteration = 0u; iteration < m_wavefrontIterations && success; iteration++)
+         {
+            beautyPC.wavefrontIteration = uint16_t(iteration);
+            indirectStage(m_construction.wavefrontRegenPipeline.get(), WavefrontAppendBuffers::RegenCapacity);
+            success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = stageToStage });
+
+            // launched over the rows the live paths fill, threads past the Extend count in the last row return
+            success = success && cb->pushConstants(pipeline->getLayout(), hlsl::ShaderStage::ESS_ALL_RAY_TRACING, 0, sizeof(beautyPC), &beautyPC);
+            success = success && cb->traceRaysIndirect({ .offset = (iteration & 1u) * sizeof(SWavefrontExtendTraceArgs), .buffer = m_wavefrontExtendTraces });
+            stamp(PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT);
+            success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = stageToStage });
+
+            indirectStage(emissionPipeline, WavefrontAppendBuffers::Emission);
+            // emission and NEE-sample both add into the target paths' color
+            success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = stageToStage });
+            // NEE-sample traces its own shadow rays
+            indirectStage(neeSamplePipeline, WavefrontAppendBuffers::Nee);
+            prep(WavefrontPrepStage::AfterNee);
+         }
+         // the last iteration's finished paths reach their pixel's finished samples in next frame's first regen
+         success = success && cb->bindComputePipeline(m_construction.wavefrontResolvePipeline.get());
+         success = success && computePC();
+         success = success && cb->dispatch(tileGroups, 1, 1);
+         stamp(PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT);
+         // the last prep's stats write, read on the host once this frame's semaphore value is reached
+         constexpr asset::SMemoryBarrier statsToHost[1] = { { .srcStageMask = PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT,
+            .srcAccessMask                                                = ACCESS_FLAGS::SHADER_WRITE_BITS,
+            .dstStageMask                                                 = PIPELINE_STAGE_FLAGS::HOST_BIT,
+            .dstAccessMask                                                = ACCESS_FLAGS::HOST_READ_BIT } };
+         success = success && cb->pipelineBarrier(asset::EDF_NONE, { .memBarriers = statsToHost });
       }
    }
 
    if (timing.queryPool)
-      cb->writeTimestamp(deferredNEE ? PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT : PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT, timing.queryPool, timing.endQueryIdx);
+      cb->writeTimestamp(wavefrontActive ? PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT : PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT, timing.queryPool, timing.endQueryIdx);
 
    if (++m_statsFrameCounter >= 16u)
    {
@@ -1517,17 +1729,28 @@ auto CRenderer::render(CSession* session, const STimingScope& timing) -> SSubmit
          if (binding.memory && binding.memory->getMappedPointer())
          {
             auto* const probe = reinterpret_cast<SDebugProbe*>(reinterpret_cast<uint8_t*>(binding.memory->getMappedPointer()) + binding.offset);
-            std::copy(probe->neeStats, probe->neeStats + 12, m_statsSnapshot.begin());
-            std::fill(probe->neeStats, probe->neeStats + 12, 0u);
+            std::copy(probe->neeStats, probe->neeStats + NeeStatsCount, m_statsSnapshot.begin());
+            std::fill(probe->neeStats, probe->neeStats + NeeStatsCount, 0u);
+            m_momentSnapshot       = {};
+            m_momentSnapshot.count = probe->neeVarianceCount;
+            probe->neeVarianceCount = 0u;
+            for (uint32_t i = 0u; i < NeeMomentSlots; ++i)
+            {
+               m_momentSnapshot.sum += double(probe->neeSum[i]);
+               m_momentSnapshot.sumSq += double(probe->neeSumSq[i]);
+            }
+            std::fill(std::begin(probe->neeSum), std::end(probe->neeSum), 0.f);
+            std::fill(std::begin(probe->neeSumSq), std::end(probe->neeSumSq), 0.f);
+            m_momentSnapshot.window = ++m_statsWindowIndex;
          }
       }
    }
 
    if (success)
    {
-      session->onFrameRendered(m_maxSppPerDispatch);
+      session->onFrameRendered(m_maxSppPerDispatch, bool(dynForRender.keepAccumulating));
       auto submit = SSubmit(this, cb);
-      if (deferredNEE)
+      if (wavefrontActive)
          submit.stageMask = (core::bitflag(PIPELINE_STAGE_FLAGS::RAY_TRACING_SHADER_BIT) | PIPELINE_STAGE_FLAGS::COMPUTE_SHADER_BIT).value;
       return submit;
    }

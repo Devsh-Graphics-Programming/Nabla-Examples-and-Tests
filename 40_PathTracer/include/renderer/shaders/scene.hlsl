@@ -4,6 +4,7 @@
 
 #include "renderer/shaders/common.hlsl"
 #include "renderer/shaders/light_tree.hlsl"
+#include "renderer/shaders/nee_stats.hlsl"
 
 namespace nbl
 {
@@ -17,11 +18,12 @@ struct SDebugProbe
 	hlsl::float32_t  pdfSum;
 	hlsl::float32_t3 normal;
 	uint32_t         descentLeafHeap;
-	// NEE sampler stats (NBL_NEE_STATS): GPU atomics, CPU logs rates and resets periodically.
-	// [0] forwardNEE calls  [1] selection fail (no candidate above horizon)  [2] silhouette degenerate
-	// [3] direction draws   [4] draw degenerate (pdf<=0)  [5] draw zero-target  [6] winners traced
-	// [7] shadow ray confirmed the picked emitter  [8] valid draw, zero unshadowed contribution
-	uint32_t neeStats[12];
+	// indexed by NeeStats* (nee_stats.hlsl), GPU atomics the CPU snapshots and resets periodically
+	uint32_t neeStats[NeeStatsCount];
+	// variance block (NeeVarianceByteOffset): one count per NEE attempt, zeros included, and its slotted sums
+	uint32_t        neeVarianceCount;
+	hlsl::float32_t neeSum[NeeMomentSlots];
+	hlsl::float32_t neeSumSq[NeeMomentSlots];
 };
 
 struct SSceneUniforms
@@ -53,7 +55,7 @@ struct SSceneUniforms
 		uint32_t aliasTableSize;
 		uint32_t lightTreeFirstLeafIndex;
 		uint32_t numEmitters;
-		uint32_t subtreeAliasTotalEntries;
+		uint32_t unused0;
 		uint16_t sequenceSamplesLog2 : 5;  // TODO: make this compile time constant - Spec Constant?
 		uint16_t lastSequencePathDepth : 11; // TODO: what do we even need this for ? Also coult be a spec constant
 		static_assert(MaxPathDepthLog2<=11);

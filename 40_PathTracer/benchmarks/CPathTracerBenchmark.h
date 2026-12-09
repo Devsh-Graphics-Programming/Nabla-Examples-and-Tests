@@ -10,8 +10,10 @@
 #include "renderer/CRenderer.h"
 #include "renderer/CScene.h"
 #include "renderer/CSession.h"
+#include "renderer/shaders/pathtrace/wavefront_pool_layout.hlsl"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -54,11 +56,8 @@ public:
 
       int leafSampler = -1;
 
-      // Optional per-row NEE-architecture override: -1 = leave untouched.
-      int deferredNEE = -1;
-
-      // Optional per-row batched band count (the request-buffer memory knob); -1 = leave untouched.
-      int neeBands = -1;
+      // Optional per-row CRenderer::PathArchitecture override: -1 = leave untouched.
+      int architecture = -1;
 
       // Fires once per row, AFTER the K-sample median is collected and BEFORE
       // cooldown (so the image still reflects the timed configuration). Used
@@ -75,8 +74,7 @@ public:
       , m_useAliasNEE(data.useAliasNEE)
       , m_misMode(data.misMode)
       , m_leafSampler(data.leafSampler)
-      , m_deferredNEE(data.deferredNEE)
-      , m_neeBands(data.neeBands)
+      , m_architecture(data.architecture)
       , m_onAfterTimedFrames(data.onAfterTimedFrames)
       , m_device(aggregator.getLogicalDevice().get())
       , m_physicalDevice(aggregator.getPhysicalDevice())
@@ -84,7 +82,7 @@ public:
    {
       nbl::video::IQueryPool::SCreationParams qparams = {};
       qparams.queryType                               = nbl::video::IQueryPool::TYPE::TIMESTAMP;
-      qparams.queryCount                              = 2;
+      qparams.queryCount                              = 2u + StageQueryCapacity;
       qparams.pipelineStatisticsFlags                 = nbl::video::IQueryPool::PIPELINE_STATISTICS_FLAGS::NONE;
       m_queryPool                                     = m_device->createQueryPool(qparams);
       if (!m_queryPool)
@@ -103,8 +101,11 @@ public:
          const auto statMisMode  = m_misMode >= 0 ? static_cast<nbl::this_example::CSession::MisMode>(m_misMode) : nbl::this_example::CSession::MisMode::Both;
          const bool statUseAlias = m_useAliasNEE >= 0 ? (m_useAliasNEE != 0) : m_renderer->getUseAliasNEE();
          const auto statSampler  = m_leafSampler >= 0 ? static_cast<nbl::this_example::CSession::LightSampler>(m_leafSampler) : m_renderer->getLeafSampler();
+         using arch_e            = nbl::this_example::CRenderer::PathArchitecture;
+         const arch_e statArch   = m_architecture >= 0 ? static_cast<arch_e>(m_architecture) : m_renderer->getPathArchitecture();
+         const bool   statWavefront = statArch == arch_e::Wavefront && statMisMode == nbl::this_example::CSession::MisMode::Both;
          if (auto* const scene = m_session->getConstructionParams().scene.get())
-            if (auto* const pipeline = scene->getPipeline(mode, statMisMode, statUseAlias, statSampler))
+            if (auto* const pipeline = scene->getPipeline(mode, statMisMode, statUseAlias, statSampler, statWavefront))
             {
                const auto infos = pipeline->getExecutableInfo();
                benchLogFmt(m_logger.get(), nbl::system::ILogger::ELL_INFO, "CPathTracerBenchmark: pipeline getExecutableInfo() -> {} entries", infos.size());
@@ -136,14 +137,14 @@ protected:
          m_renderer->setMisMode(static_cast<nbl::this_example::CSession::MisMode>(m_misMode));
       if (m_leafSampler >= 0)
          m_renderer->setLeafSampler(static_cast<nbl::this_example::CSession::LightSampler>(m_leafSampler));
-      if (m_deferredNEE >= 0)
-         m_renderer->setDeferredNEEMode(static_cast<nbl::this_example::CRenderer::DeferredNEEMode>(m_deferredNEE));
-      if (m_neeBands >= 1)
-         m_renderer->setNeeBandCount(uint32_t(m_neeBands));
+      if (m_architecture >= 0)
+         m_renderer->setPathArchitecture(static_cast<nbl::this_example::CRenderer::PathArchitecture>(m_architecture));
 
-      // 1) Warmup
+      // 1) Warmup, accumulating after the first so adaptive state (wavefront iteration count) settles before timing
       for (uint32_t i = 0; i < getWarmupDispatches(); ++i)
-         renderOnce(false);
+         renderOnce(false, i == 0u);
+      m_stageNs     = {};
+      m_stageFrames = 0u;
 
       // 2) Either run a fixed frame count (equal-spp comparison) or render for a wall-time budget.
       uint32_t lastN;
@@ -174,8 +175,8 @@ protected:
       // so expect ~0.85-1.0, not exactly 1.
       {
          const double wall_ns = double(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wallStart).count());
-         m_logger->log("%s: timed window %u frames, gpu sum %.1f ms, wall %.1f ms, gpu/wall %.3f",
-            nbl::system::ILogger::ELL_INFO, m_name, lastN, elapsed_ns * 1e-6, wall_ns * 1e-6, wall_ns > 0.0 ? elapsed_ns / wall_ns : 0.0);
+         m_logger->log("%s: timed window %u frames, gpu sum %.1f ms (%.3f ms/frame), wall %.1f ms, gpu/wall %.3f",
+            nbl::system::ILogger::ELL_INFO, m_name, lastN, elapsed_ns * 1e-6, lastN ? elapsed_ns * 1e-6 / double(lastN) : 0.0, wall_ns * 1e-6, wall_ns > 0.0 ? elapsed_ns / wall_ns : 0.0);
       }
 
       // 3) K-sample median (focus mode only, regular runs return samples=1)
@@ -200,7 +201,7 @@ protected:
 
       // 4) Cooldown (matches helper's symmetric warmup/cooldown shape)
       for (uint32_t i = 0; i < getWarmupDispatches(); ++i)
-         renderOnce(false);
+         renderOnce(false, true);
 
       const uint64_t samplesPerDispatch = getShape().samplesPerDispatch;
       TimingResult   t {};
@@ -209,6 +210,13 @@ protected:
       t.ps_per_sample                  = t.totalSamples ? result_ns * 1e3 / double(t.totalSamples) : 0.0;
       t.gsamples_per_s                 = result_ns > 0.0 ? double(t.totalSamples) / result_ns : 0.0;
       t.ms_total                       = result_ns * 1e-6;
+
+      if (m_stageFrames)
+      {
+         const double stageScale = 1e-6 / double(m_stageFrames);
+         m_logger->log("%s: wavefront stages ms/frame: regen %.3f, extend+shade %.3f, emission %.3f, nee-sample+shadow %.3f, resolve %.3f", nbl::system::ILogger::ELL_PERFORMANCE, joinName(m_name).c_str(),
+            m_stageNs[0] * stageScale, m_stageNs[1] * stageScale, m_stageNs[2] * stageScale, m_stageNs[3] * stageScale, m_stageNs[4] * stageScale);
+      }
 
       record(m_name, t, m_stats);
    }
@@ -235,10 +243,14 @@ private:
          scope.forceFreshFrame = clearAccumulation;
          scope.forceAccumulate = !clearAccumulation;
          scope.maxSPPOverride  = nbl::this_example::MaxSPP;
+         scope.stageQueryIdx      = 2u;
+         scope.stageQueryCapacity = StageQueryCapacity;
       }
       else
       {
-         scope.forceFreshFrame = true;
+         scope.forceFreshFrame = clearAccumulation;
+         scope.forceAccumulate = !clearAccumulation;
+         scope.maxSPPOverride  = nbl::this_example::MaxSPP;
       }
 
       auto submit = m_renderer->render(m_session, scope);
@@ -261,13 +273,36 @@ private:
       if (!timed)
          return 0.0;
 
-      uint64_t ts[2] = {};
+      // stage timestamps exist only when the wavefront path actually ran (the renderer falls back to inline otherwise)
+      using namespace nbl::this_example;
+      const bool wavefront = m_renderer->getPathArchitecture() == CRenderer::PathArchitecture::Wavefront && m_renderer->getMisMode() == CSession::MisMode::Both &&
+         m_session->getConstructionParams().mode == CSession::RenderMode::Beauty && m_session->getConstructionParams().type != CSession::sensor_type_e::Env;
+      // regen, extend+shade, emission, nee-sample+shadow per iteration and the resolve once
+      const uint32_t iterations = m_renderer->getWavefrontIterations();
+      const uint32_t stamps     = wavefront ? std::min(iterations * WavefrontKernels::StagesPerIteration + 1u, StageQueryCapacity) : 0u;
+      uint64_t       ts[2u + StageQueryCapacity] = {};
       const auto flags = core::bitflag(video::IQueryPool::RESULTS_FLAGS::_64_BIT) | core::bitflag(video::IQueryPool::RESULTS_FLAGS::WAIT_BIT);
-      if (!m_device->getQueryPoolResults(m_queryPool.get(), 0, 2, ts, sizeof(uint64_t), flags))
+      if (!m_device->getQueryPoolResults(m_queryPool.get(), 0, 2u + stamps, ts, sizeof(uint64_t), flags))
          return 0.0;
+
+      uint64_t prev = ts[0];
+      for (uint32_t i = 0u; i < stamps; ++i)
+      {
+         const uint8_t bucket = i == iterations * WavefrontKernels::StagesPerIteration ? 4u : uint8_t(i % WavefrontKernels::StagesPerIteration);
+         m_stageNs[bucket] += double(ts[2u + i] - prev) * m_timestampPeriodNs;
+         prev = ts[2u + i];
+      }
+      if (stamps)
+         m_stageFrames++;
 
       return double(ts[1] - ts[0]) * m_timestampPeriodNs;
    }
+
+   // stage timestamps, room for every iteration's stages plus the resolve
+   static constexpr uint32_t StageQueryCapacity = nbl::this_example::WavefrontKernels::StagesPerIteration * nbl::this_example::CRenderer::MaxWavefrontIterations + 1u;
+   // regen, extend+shade, emission, nee-sample+shadow, resolve
+   std::array<double, 5> m_stageNs     = {};
+   uint32_t              m_stageFrames = 0u;
 
    nbl::this_example::CRenderer*                       m_renderer        = nullptr;
    nbl::this_example::CSession*                        m_session         = nullptr;
@@ -275,8 +310,7 @@ private:
    int                                                 m_useAliasNEE     = -1;
    int                                                 m_misMode         = -1;
    int                                                 m_leafSampler     = -1;
-   int                                                 m_deferredNEE     = -1;
-   int                                                 m_neeBands        = -1;
+   int                                                 m_architecture    = -1;
    std::function<void()>                               m_onAfterTimedFrames;
    nbl::video::ILogicalDevice*                         m_device          = nullptr;
    nbl::video::IPhysicalDevice*                        m_physicalDevice  = nullptr;

@@ -56,6 +56,9 @@ set(NBL_EXAMPLE_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/bda_accessors.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/common.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/light_tree.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/packing.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/pathtrace/wavefront_pool_layout.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/nee_stats.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/scene.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/session.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/renderer/shaders/pathtrace/common.hlsl"
@@ -66,8 +69,14 @@ set(NBL_EXAMPLE_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/beauty.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/common.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/debug.hlsl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/nee_proposal_probe.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/next_event_estimator.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/raygen_common.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/wavefront_beauty.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/wavefront_stage.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/nee/common.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/nee/emitter_geometry.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/nee/emitter_selection.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/nee/direction_sampler.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/pathtrace/previs.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/app_resources/present/default.hlsl"
 )
@@ -87,11 +96,12 @@ set(JSON [=[
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_nee_only",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0"],
+        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
@@ -141,131 +151,142 @@ set(JSON [=[
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_tri_uniform_alias",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1"],
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_tri_uniform_alias_nee_only",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_MIS_MODE=0"],
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_MIS_MODE=0", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_tri_arvo_alias",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2"],
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_tri_arvo_alias_nee_only",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_MIS_MODE=0"],
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_MIS_MODE=0", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_tri_projected_alias",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3"],
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/beauty.hlsl",
         "KEY": "pathtrace_beauty_tri_projected_alias_nee_only",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_MIS_MODE=0"],
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_MIS_MODE=0", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/beauty.hlsl",
-        "KEY": "pathtrace_beauty_nee_only_deferred",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_DEFERRED=1", "-DNBL_MIS_MODE=0"],
+        "INPUT": "app_resources/pathtrace/wavefront_beauty.hlsl",
+        "KEY": "wavefront_beauty_obb",
+        "COMPILE_OPTIONS": ["-DNBL_WAVEFRONT=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/beauty.hlsl",
-        "KEY": "pathtrace_beauty_tri_nee_only_deferred",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_DEFERRED=1", "-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=0"],
+        "INPUT": "app_resources/pathtrace/wavefront_beauty.hlsl",
+        "KEY": "wavefront_beauty_tri",
+        "COMPILE_OPTIONS": ["-DNBL_WAVEFRONT=1", "-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=0"],
     },
     {
-        "INPUT": "app_resources/pathtrace/beauty.hlsl",
-        "KEY": "pathtrace_beauty_deferred",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_DEFERRED=1"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/beauty.hlsl",
-        "KEY": "pathtrace_beauty_tri_deferred",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_DEFERRED=1", "-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=0"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_obb_alias",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_obb_tree",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_USE_ALIAS=0"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_uniform",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=0"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_arvo",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=2", "-DNBL_NEE_USE_ALIAS=0"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_projected",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=3", "-DNBL_NEE_USE_ALIAS=0"],
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_obb_alias_both",
-    },
-    {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_obb_tree_both",
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_obb_tree_both",
         "COMPILE_OPTIONS": ["-DNBL_NEE_USE_ALIAS=0"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_uniform_both",
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_tri_uniform_both",
         "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=0"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_arvo_both",
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_tri_arvo_both",
         "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_NEE_USE_ALIAS=0"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_projected_both",
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_tri_projected_both",
         "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_NEE_USE_ALIAS=0"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_uniform_alias",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=1"],
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_obb_alias_both",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_USE_ALIAS=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_uniform_alias_both",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1"],
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_tri_uniform_alias_both",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_arvo_alias",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=2"],
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_tri_arvo_alias_both",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_arvo_alias_both",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2"],
+        "INPUT": "app_resources/pathtrace/wavefront_nee_sample.comp.hlsl",
+        "KEY": "wavefront_nee_sample_tri_projected_alias_both",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_projected_alias",
-        "COMPILE_OPTIONS": ["-DNBL_MIS_MODE=0", "-DNBL_NEE_LEAF_MODE=3"],
+        "INPUT": "app_resources/pathtrace/wavefront_resolve.comp.hlsl",
+        "KEY": "wavefront_resolve",
+        "COMPILE_OPTIONS": ["-DNBL_WAVEFRONT=1"],
     },
     {
-        "INPUT": "app_resources/pathtrace/nee_deferred.comp.hlsl",
-        "KEY": "nee_deferred_tri_projected_alias_both",
-        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3"],
+        "INPUT": "app_resources/pathtrace/wavefront_init.comp.hlsl",
+        "KEY": "wavefront_init",
+        "COMPILE_OPTIONS": ["-DNBL_WAVEFRONT=1"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_prep.comp.hlsl",
+        "KEY": "wavefront_prep",
+        "COMPILE_OPTIONS": ["-DNBL_WAVEFRONT=1"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_regen.comp.hlsl",
+        "KEY": "wavefront_regen",
+        "COMPILE_OPTIONS": ["-DNBL_WAVEFRONT=1"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_obb_tree",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_USE_ALIAS=0"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_tri_uniform",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=0"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_tri_arvo",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_NEE_USE_ALIAS=0"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_tri_projected",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_NEE_USE_ALIAS=0"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_obb_alias",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_USE_ALIAS=1"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_tri_uniform_alias",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=1", "-DNBL_NEE_USE_ALIAS=1"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_tri_arvo_alias",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=2", "-DNBL_NEE_USE_ALIAS=1"],
+    },
+    {
+        "INPUT": "app_resources/pathtrace/wavefront_emission.comp.hlsl",
+        "KEY": "wavefront_emission_tri_projected_alias",
+        "COMPILE_OPTIONS": ["-DNBL_NEE_LEAF_MODE=3", "-DNBL_NEE_USE_ALIAS=1"],
     },
     {
         "INPUT": "app_resources/pathtrace/debug.hlsl",

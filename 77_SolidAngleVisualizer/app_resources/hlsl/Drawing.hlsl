@@ -336,7 +336,7 @@ struct SphereDrawer
    {
       ArrowResult result;
       result.color = float32_t4(0, 0, 0, 0);
-      result.depth = 0.0; // Far plane in reversed-Z
+      result.depth = 1.0; // Far plane
 
       float32_t3 rayDir = normalize(directionAndPdf.xyz);
       float32_t  pdf    = directionAndPdf.w;
@@ -405,8 +405,7 @@ struct SphereDrawer
       if (lineIntensity > 0.0)
       {
          float32_t4 clipPos  = lerp(clipStart, clipEnd, t_ndc);
-         float32_t  depthNDC = clipPos.z / clipPos.w;
-         result.depth        = 1.0f - depthNDC;
+         result.depth        = clipPos.z / clipPos.w;
 
          if (result.depth < 0.0 || result.depth > 1.0)
             lineIntensity = 0.0;

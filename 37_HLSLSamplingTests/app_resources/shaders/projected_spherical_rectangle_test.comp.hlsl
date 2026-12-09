@@ -18,6 +18,13 @@
 #define BENCH_SAMPLES_PER_CREATE (BENCH_ITERS)
 #endif
 
+// The generic basis of spherical_rectangle_test.comp.hlsl, and a receiver normal facing the rect at z = -2: the earlier
+// constant (1,0,0), (0,1,0) basis let the driver specialize on it, and the earlier normal (0,0,p+0.5) put the whole rect
+// below the receiver's horizon. Every corner stays above the horizon for every perturbation.
+#define BENCH_RECT_RIGHT(p) (float32_t3(0.958527f, 0.243324f, -0.148391f) * (1.0f + p))
+#define BENCH_RECT_UP(p) (float32_t3(-0.230563f, 0.968097f, 0.098123f) * (1.0f + p))
+#define BENCH_RECT_RECEIVER_NORMAL(p) normalize(float32_t3(0.3f + p, -0.2f, -1.0f))
+
 [numthreads(WORKGROUP_SIZE, 1, 1)]
 void main()
 {
@@ -36,10 +43,10 @@ void main()
       const float32_t perturbation = perturbationBase + float32_t(i) * 1.0e-9f;
       shapes::CompressedSphericalRectangle<float32_t> compressed;
       compressed.origin = float32_t3(perturbation, perturbation, -2.0f);
-      compressed.right = float32_t3(1.0f, 0.0f, 0.0f);
-      compressed.up = float32_t3(0.0f, 1.0f, 0.0f);
+      compressed.right = BENCH_RECT_RIGHT(perturbation);
+      compressed.up = BENCH_RECT_UP(perturbation);
       shapes::SphericalRectangle<float32_t> rect = shapes::SphericalRectangle<float32_t>::create(compressed);
-      sampling::ProjectedSphericalRectangle<float32_t> sampler = sampling::ProjectedSphericalRectangle<float32_t>::create(rect, float32_t3(0.0f, 0.0f, 0.0f), float32_t3(0.0f, 0.0f, perturbation + 0.5), false);
+      sampling::ProjectedSphericalRectangle<float32_t> sampler = sampling::ProjectedSphericalRectangle<float32_t>::create(rect, float32_t3(0.0f, 0.0f, 0.0f), BENCH_RECT_RECEIVER_NORMAL(perturbation), false);
       // Read a cheap function of sampler state so create() can't be elided.
       sampling::ProjectedSphericalRectangle<float32_t>::cache_type pdfCache;
       sampler.generate(float32_t2(0.5f, 0.5f), pdfCache);
@@ -53,10 +60,10 @@ void main()
       const float32_t perturbation = perturbationBase + float32_t(j) * 1.0e-9f;
       shapes::CompressedSphericalRectangle<float32_t> compressed;
       compressed.origin = float32_t3(perturbation, perturbation, -2.0f);
-      compressed.right = float32_t3(1.0f, 0.0f, 0.0f);
-      compressed.up = float32_t3(0.0f, 1.0f, 0.0f);
+      compressed.right = BENCH_RECT_RIGHT(perturbation);
+      compressed.up = BENCH_RECT_UP(perturbation);
       shapes::SphericalRectangle<float32_t> rect = shapes::SphericalRectangle<float32_t>::create(compressed);
-      sampling::ProjectedSphericalRectangle<float32_t> sampler = sampling::ProjectedSphericalRectangle<float32_t>::create(rect, float32_t3(0.0f, 0.0f, 0.0f), float32_t3(0.0f, 0.0f, perturbation + 0.5), false);
+      sampling::ProjectedSphericalRectangle<float32_t> sampler = sampling::ProjectedSphericalRectangle<float32_t>::create(rect, float32_t3(0.0f, 0.0f, 0.0f), BENCH_RECT_RECEIVER_NORMAL(perturbation), false);
       for (uint32_t k = 0u; k < uint32_t(BENCH_SAMPLES_PER_CREATE); k++)
       {
          float32_t2 u = float32_t2(rng(), rng()) * toFloat;

@@ -175,7 +175,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
 
 #if APP_MODE == APP_MODE_VISUALIZER
       const auto& geometries = m_scene->getInitParams().geometries;
-      m_renderer             = CSimpleDebugRenderer::create(m_assetMgr.get(), m_solidAngleRenderpass.get(), 0, {&geometries.front().get(), geometries.size()});
+      m_renderer             = CSimpleDebugRenderer::create(m_assetMgr.get(), m_solidAngleRenderpass.get(), 0, {&geometries.front().get(), geometries.size()}, asset::ECO_LESS);
       // special case
       {
          const auto& pipelines = m_renderer->getInitParams().pipelines;
@@ -233,6 +233,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          addSaVis.template operator()<"sa_vis_rectangle", "sa_vis_rectangle_dbg">(SAMPLING_MODE_FLAGS::SPH_RECT_FROM_PYRAMID);
          addSaVis.template operator()<"sa_vis_bilinear", "sa_vis_bilinear_dbg">(SAMPLING_MODE_FLAGS::BILINEAR_FROM_PYRAMID);
          addSaVis.template operator()<"sa_vis_proj_rectangle", "sa_vis_proj_rectangle_dbg">(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID);
+         addSaVis.template operator()<"sa_vis_proj_rectangle_mis", "sa_vis_proj_rectangle_mis_dbg">(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID);
          addSaVis.template operator()<"sa_vis_silhouette", "sa_vis_silhouette_dbg">(SAMPLING_MODE_FLAGS::SILHOUETTE_CREATION_ONLY);
          addSaVis.template operator()<"sa_vis_pyramid", "sa_vis_pyramid_dbg">(SAMPLING_MODE_FLAGS::PYRAMID_CREATION_ONLY);
          addSaVis.template operator()<"sa_vis_caliper_pyramid", "sa_vis_caliper_pyramid_dbg">(SAMPLING_MODE_FLAGS::CALIPER_PYRAMID_CREATION_ONLY);
@@ -277,7 +278,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
 
             asset::SRasterizationParams rasterParams = ext::FullScreenTriangle::ProtoPipeline::DefaultRasterParams;
             rasterParams.depthWriteEnable            = true;
-            rasterParams.depthCompareOp              = asset::E_COMPARE_OP::ECO_GREATER;
+            rasterParams.depthCompareOp              = asset::E_COMPARE_OP::ECO_LESS;
 
             // Create all RayVis pipeline variants
             for (uint32_t i = 0; i < DebugPermutations; i++)
@@ -496,7 +497,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             const auto& creationParams = m_solidAngleViewFramebuffer->getCreationParameters();
             cb->beginDebugMarker("Draw Circle View Frame");
             {
-               const IGPUCommandBuffer::SClearDepthStencilValue farValue   = {.depth = 0.f};
+               const IGPUCommandBuffer::SClearDepthStencilValue farValue   = {.depth = 1.f};
                const IGPUCommandBuffer::SClearColorValue        clearValue = {.float32 = {0.f, 0.f, 0.f, 1.f}};
                const IGPUCommandBuffer::SRenderpassBeginInfo    renderpassInfo =
                   {
@@ -541,7 +542,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
       {
          {
             auto                                             creationParams = m_mainViewFramebuffer->getCreationParameters();
-            const IGPUCommandBuffer::SClearDepthStencilValue farValue       = {.depth = 0.f};
+            const IGPUCommandBuffer::SClearDepthStencilValue farValue       = {.depth = 1.f};
             const IGPUCommandBuffer::SClearColorValue        clearValue     = {.float32 = {0.1f, 0.1f, 0.1f, 1.f}};
             const IGPUCommandBuffer::SRenderpassBeginInfo    renderpassInfo =
                {
@@ -750,7 +751,13 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
       // while the camera is frozen nothing feeds the controller, so forget held keys and buttons instead of letting
       // them integrate a stale hold when movement resumes
       if (interface.move)
+      {
          interface.camera->manipulate(interface.cameraController.collect(nextPresentationTimestamp, uiEvents.cameraKeyboard, uiEvents.cameraMouse));
+         // Home puts the camera back at its initial pose, on release like the old camera
+         for (const auto& e : uiEvents.cameraKeyboard)
+            if (e.keyCode == ui::EKC_HOME && e.action == SKeyboardEvent::ECA_RELEASED)
+               interface.resetCamera(interface.cameraIntialPosition, interface.cameraInitialTarget);
+      }
       else
          interface.cameraController.reset();
 
@@ -912,6 +919,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             {
                hlsl::float32_t4x4 projection;
 
+               // standard Z: near maps to depth 0 and far to 1, so depth is cleared to 1 and compared LESS
                if (isPerspective)
                   if (isLH)
                      projection = hlsl::math::thin_lens::lhPerspectiveFovMatrix<float>(core::radians(fov), io.DisplaySize.x / io.DisplaySize.y * 0.5f, zNear, zFar); // TODO: why do I need to divide aspect ratio by 2?
@@ -963,6 +971,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::SPH_RECT_FROM_PYRAMID)]               = "Spherical Rectangle From Pyramid";
          samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::SPH_RECT_FROM_CALIPER_PYRAMID)]       = "Caliper Rectangle From Pyramid";
          samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID)]          = "Projected Spherical Rectangle From Pyramid";
+         samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID)]      = "Projected Spherical Rectangle From Pyramid (MIS weight)";
          samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::TRIANGLE_SOLID_ANGLE)]                = "Spherical Triangle";
          samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::TRIANGLE_PROJECTED_SOLID_ANGLE)]      = "Projected Spherical Triangle";
          samplingModes[denseIdOf(SAMPLING_MODE_FLAGS::PROJECTED_PARALLELOGRAM_SOLID_ANGLE)] = "Projected Parallelogram";
@@ -1710,6 +1719,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             addBench.template operator()<"benchmark_rectangle">(SAMPLING_MODE_FLAGS::SPH_RECT_FROM_PYRAMID);
             addBench.template operator()<"benchmark_bilinear">(SAMPLING_MODE_FLAGS::BILINEAR_FROM_PYRAMID);
             addBench.template operator()<"benchmark_proj_rectangle">(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID);
+            addBench.template operator()<"benchmark_proj_rectangle_mis">(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID);
             addBench.template operator()<"benchmark_silhouette">(SAMPLING_MODE_FLAGS::SILHOUETTE_CREATION_ONLY);
             addBench.template operator()<"benchmark_pyramid_creation">(SAMPLING_MODE_FLAGS::PYRAMID_CREATION_ONLY);
             addBench.template operator()<"benchmark_caliper_pyramid_creation">(SAMPLING_MODE_FLAGS::CALIPER_PYRAMID_CREATION_ONLY);
@@ -1824,6 +1834,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
             {.name = "PYRAMID_RECTANGLE", .mode = SAMPLING_MODE_FLAGS::SPH_RECT_FROM_PYRAMID},
             {.name = "CALIPER_PYRAMID_RECTANGLE", .mode = SAMPLING_MODE_FLAGS::SPH_RECT_FROM_CALIPER_PYRAMID},
             {.name = "PYRAMID_PROJ_RECTANGLE", .mode = SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID},
+            {.name = "PYRAMID_PROJ_RECTANGLE_MIS", .mode = SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID},
             {.name = "PYRAMID_BILINEAR", .mode = SAMPLING_MODE_FLAGS::BILINEAR_FROM_PYRAMID},
             {.name = "PARALLELOGRAM", .mode = SAMPLING_MODE_FLAGS::PROJECTED_PARALLELOGRAM_SOLID_ANGLE},
             {.name = "TRIANGLE_SA", .mode = SAMPLING_MODE_FLAGS::TRIANGLE_SOLID_ANGLE},
@@ -1852,6 +1863,7 @@ class SolidAngleVisualizer final : public MonoWindowApplication, public BuiltinR
          modeNames[denseIdOf(SAMPLING_MODE_FLAGS::SPH_RECT_FROM_CALIPER_PYRAMID)]       = "CALIPER_PYRAMID_RECTANGLE";
          modeNames[denseIdOf(SAMPLING_MODE_FLAGS::SPH_RECT_FROM_PYRAMID)]               = "PYRAMID_RECTANGLE";
          modeNames[denseIdOf(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID)]          = "PYRAMID_PROJ_RECTANGLE";
+         modeNames[denseIdOf(SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID)]      = "PYRAMID_PROJ_RECTANGLE_MIS";
          modeNames[denseIdOf(SAMPLING_MODE_FLAGS::TRIANGLE_SOLID_ANGLE)]                = "TRIANGLE_SA";
          modeNames[denseIdOf(SAMPLING_MODE_FLAGS::TRIANGLE_PROJECTED_SOLID_ANGLE)]      = "TRIANGLE_PSA";
          modeNames[denseIdOf(SAMPLING_MODE_FLAGS::PROJECTED_PARALLELOGRAM_SOLID_ANGLE)] = "PARALLELOGRAM";

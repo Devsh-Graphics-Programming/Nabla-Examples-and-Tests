@@ -11,6 +11,7 @@
 #include "renderer/CSession.h"
 
 #include "renderer/shaders/pathtrace/push_constants.hlsl"
+#include "renderer/shaders/pathtrace/wavefront_pool_layout.hlsl"
 #include "nbl/this_example/builtin/build/spirv/keys.hpp"
 
 
@@ -27,7 +28,7 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
          video::SPhysicalDeviceFeatures retval = {};
          retval.rayTracingPipeline = true;
          retval.accelerationStructure = true;
-         // deferred NEE compute pass traces its shadow rays with ray queries
+         // the wavefront NEE-sample stage traces its shadow rays with ray queries
          retval.rayQuery = true;
          return retval;
       }
@@ -117,13 +118,15 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
          std::array<core::smart_refctd_ptr<asset::IShader>,uint8_t(CSession::RenderMode::Count)> shaders;
          std::array<core::smart_refctd_ptr<asset::IShader>,uint8_t(CSession::BeautyVariant::Count)> beautyVariantShaders;
          std::array<core::smart_refctd_ptr<video::IGPUPipelineLayout>,uint8_t(CSession::RenderMode::Count)> renderingLayouts;
-         // Deferred NEE: shared compute pipeline layout (same DS layouts, ESS_COMPUTE push
-         // constants) + one fused NEE+resolve pipeline per (light sampler, alias/tree, MIS mode). Flat
-         // index = samplerSlot * 2 + (Both ? 1 : 0), where samplerSlot = (useAlias ? Count : 0) + sampler
-         // (so 0..3 = tree, 4..7 = alias; slot 4 is the OBB-alias the GUI defaults to).
-         constexpr static inline uint8_t NeeDeferredPipelineCount = uint8_t(CSession::LightSampler::Count)*2/*tree+alias*/*2/*MIS*/;
-         core::smart_refctd_ptr<video::IGPUPipelineLayout> neeDeferredLayout;
-         std::array<core::smart_refctd_ptr<video::IGPUComputePipeline>,NeeDeferredPipelineCount> neeDeferredPipelines;
+         // wavefront (Both only) compute layout and pipelines: NEE-sample and emission per samplerSlot = (useAlias ? Count : 0) + sampler, resolve and the pool bookkeeping
+         constexpr static inline uint8_t SamplerSlotCount = uint8_t(CSession::LightSampler::Count)*2/*tree+alias*/;
+         core::smart_refctd_ptr<video::IGPUPipelineLayout> wavefrontLayout;
+         std::array<core::smart_refctd_ptr<video::IGPUComputePipeline>,SamplerSlotCount> wavefrontNeeSamplePipelines;
+         core::smart_refctd_ptr<video::IGPUComputePipeline> wavefrontResolvePipeline;
+         std::array<core::smart_refctd_ptr<video::IGPUComputePipeline>,SamplerSlotCount> wavefrontEmissionPipelines;
+         core::smart_refctd_ptr<video::IGPUComputePipeline> wavefrontInitPipeline;
+         core::smart_refctd_ptr<video::IGPUComputePipeline> wavefrontPrepPipeline;
+         core::smart_refctd_ptr<video::IGPUComputePipeline> wavefrontRegenPipeline;
          // TODO
 //			std::array<core::smart_refctd_ptr<video::IGPURayTracingPipeline>,uint8_t(CSession::RenderMode::Count)> genericPipelines;
 
@@ -149,9 +152,15 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
 
       inline void setEmitterDensity(float d) { m_emitterDensity = std::clamp(d,0.f,1.f); }
       inline float getEmitterDensity() const { return m_emitterDensity; }
+      // takes effect on the next createScene, like setEmitterDensity
+      inline void setIsolateEmitterAtProbe(bool v) { m_isolateEmitterAtProbe = v; }
 
       inline void setMaxSppPerDispatch(uint16_t spp) { m_maxSppPerDispatch = spp; }
       inline uint16_t getMaxSppPerDispatch() const { return m_maxSppPerDispatch; }
+
+      // takes effect on the next session init, which fills the per-pixel scramble keys
+      inline void setScrambleSeed(uint32_t seed) { m_scrambleSeed = seed; }
+      inline uint32_t getScrambleSeed() const { return m_scrambleSeed; }
 
       inline void setUseAliasNEE(bool v) { m_useAliasNEE = v; }
       inline bool getUseAliasNEE() const { return m_useAliasNEE; }
@@ -168,25 +177,31 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
       inline void setMisMode(CSession::MisMode v) { m_misMode = v; }
       inline CSession::MisMode getMisMode() const { return m_misMode; }
 
-      // NEE architecture A/B: 0 = inline megakernel, 1 = batched deferral (per-bounce slots + one fused
-      // compute pass).
-      enum class DeferredNEEMode : uint8_t
+      // how the path tracer is split into passes: one raygen megakernel, or a wavefront of queued stages
+      enum class PathArchitecture : uint8_t
       {
-         Inline,
-         Batched,
+         Megakernel,
+         Wavefront,
          Count
       };
-      inline void setDeferredNEEMode(DeferredNEEMode m) { m_deferredMode = m; }
-      inline DeferredNEEMode getDeferredNEEMode() const { return m_deferredMode; }
+      inline void setPathArchitecture(PathArchitecture a) { m_architecture = a; }
+      inline PathArchitecture getPathArchitecture() const { return m_architecture; }
+      // wavefront Both iterations the last frame recorded, the benchmark buckets its stage stamps by it
+      inline uint32_t getWavefrontIterations() const { return m_wavefrontIterations; }
+      static constexpr uint32_t MaxWavefrontIterations = 1024u;
 
-      // Batched memory knob: request buffer capacity divides by bandCount*spp; image is identical at
-      // any value, the floor is GPU saturation per band (~100-150k pixels).
-      inline void setNeeBandCount(uint32_t c) { m_neeBandCount = std::clamp(c, 1u, 64u); }
-      inline uint32_t getNeeBandCount() const { return m_neeBandCount; }
-
-      // NEE sampler stats counts over the last 16-frame window (SDebugProbe::neeStats indices:
-      // calls, selFail, silhDegen, draws, dirDegen, zeroTarget, traced, confirmed, zeroContrib).
-      inline const std::array<uint32_t, 12>& getNeeStats() const { return m_statsSnapshot; }
+      // NEE sampler stats over the last window, indexed by NeeStats* (nee_stats.hlsl)
+      inline const std::array<uint32_t, NeeStatsCount>& getNeeStats() const { return m_statsSnapshot; }
+      // count, sum and sum of squares of the per-attempt NEE contribution luma over the same window, zeros in the count
+      struct SNeeMoments
+      {
+         uint32_t count  = 0u;
+         double   sum    = 0.0;
+         double   sumSq  = 0.0;
+         // changes once per snapshot, so a consumer accumulating windows adds each one once
+         uint64_t window = 0u;
+      };
+      inline const SNeeMoments& getNeeMoments() const { return m_momentSnapshot; }
 
       void setProbe(const hlsl::float32_t3& point, const hlsl::float32_t3& normal);
       inline hlsl::float32_t3 getProbePoint()  const { return m_probePoint; }
@@ -228,6 +243,9 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
          // this frame so long-running benches keep accumulating instead of
          // no-op'ing once the scene's modest `samplesNeeded` is reached.
          uint32_t maxSPPOverride = 0;
+         // Wavefront only: a timestamp after each stage (extend, NEE sample, shadow) from this index, up to the capacity.
+         uint32_t stageQueryIdx      = 0;
+         uint32_t stageQueryCapacity = 0;
       };
       SSubmit render(CSession* session, const STimingScope& timing = {});
 
@@ -249,18 +267,50 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
       SCachedConstructionParams m_construction;
       uint64_t m_frameIx;
       float m_emitterDensity = 0.1f;
+      bool  m_isolateEmitterAtProbe = false;
       uint16_t m_maxSppPerDispatch = 3;
-      bool m_useAliasNEE = true;
+      uint32_t m_scrambleSeed = 0xbadc0ffeu;
+      bool m_useAliasNEE = false;
       ELightLeafMode m_leafMode = ELightLeafMode::PerInstanceOBB;
       CSession::LightSampler m_sampler = CSession::LightSampler::OBB;
       CSession::MisMode m_misMode = CSession::MisMode::Both;
-      DeferredNEEMode m_deferredMode = DeferredNEEMode::Batched;
-      // Last frame's effective deferral state + requested mode, for the one-shot log in render().
-      bool            m_neeDeferredActive      = false;
-      DeferredNEEMode m_deferredModeRequestedLast = DeferredNEEMode::Batched;
-      // Deferred NEE request buffer, lazily (re)created in render() when the needed size grows.
-      core::smart_refctd_ptr<video::IGPUBuffer> m_neeRequests;
-      uint32_t m_neeBandCount = 4;
+      PathArchitecture m_architecture = PathArchitecture::Wavefront;
+      // last frame's effective wavefront state and requested architecture, for the one-shot log in render()
+      bool             m_wavefrontActiveLast        = false;
+      PathArchitecture m_architectureRequestedLast  = PathArchitecture::Wavefront;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontHits;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontPaths;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontDone;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontAppendBuffers;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontPixelCounters;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontFinishedSamples;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontContext;
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontExtendTraces;
+      // pool state only survives frames while these match and the pool path ran last frame
+      uint64_t m_wavefrontPoolKey = 0;
+      uint32_t m_wavefrontIterations = 0;
+      // per frame-in-flight stats the last prep writes, read back once that frame's semaphore value is reached
+      core::smart_refctd_ptr<video::IGPUBuffer> m_wavefrontStats;
+      video::IDeviceMemoryAllocation*           m_wavefrontStatsMemory = nullptr;
+      const SWavefrontFrameStats*               m_wavefrontStatsMapped = nullptr;
+      struct SWavefrontStatsSlot
+      {
+         uint64_t frameIx    = 0;
+         size_t   poolKey    = 0;
+         uint32_t iterations = 0;
+         bool     pending    = false;
+         // a clear frame runs the worst case, its stats would reset the controller
+         bool     clearFrame = false;
+      };
+      std::array<SWavefrontStatsSlot, SCachedConstructionParams::FramesInFlight> m_wavefrontStatsSlots = {};
+      struct SWavefrontMeasured
+      {
+         size_t   poolKey            = 0;
+         uint32_t iterations         = 0;
+         uint32_t issued             = 0;
+         uint32_t exhaustedIteration = ~0u;
+         bool     valid              = false;
+      } m_wavefrontMeasured;
 
       // Debug probe state. The scene owns the device buffer; we hold CPU state and
       // a typed pointer to the host-coherent mapping that the scene set up at createScene().
@@ -268,7 +318,9 @@ class CRenderer : public core::IReferenceCounted, public core::InterfaceUnmovabl
       hlsl::float32_t3 m_probeNormal = {0.f, 1.f, 0.f};
       SDebugProbe*     m_debugProbeMapped = nullptr;
       uint32_t         m_statsFrameCounter = 0u;
-      std::array<uint32_t, 12> m_statsSnapshot = {};
+      std::array<uint32_t, NeeStatsCount> m_statsSnapshot = {};
+      SNeeMoments      m_momentSnapshot    = {};
+      uint64_t         m_statsWindowIndex  = 0u;
 
       float*                                    m_probeDebugPdfsMapped = nullptr;
       uint32_t                                  m_probeDebugPdfsCount  = 0;

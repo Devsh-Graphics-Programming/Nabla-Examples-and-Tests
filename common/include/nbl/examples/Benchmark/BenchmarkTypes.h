@@ -172,6 +172,7 @@ struct BaselineRow
    uint64_t  privateMemBytes = kAbsent;
    uint64_t  stackBytes      = kAbsent;
    uint64_t  subgroupSize    = kAbsent; // uint64_t (not 32) to share kAbsent semantics
+   uint64_t  tableBytes      = kAbsent;
    Workload  workload {};
 };
 
@@ -192,6 +193,7 @@ struct Result
    TimingResult                                 timing {};
    PipelineStats                                stats {};
    Workload                                     workload {};
+   uint64_t                                     tableBytes = 0; // bytes of table the kernel reads, as allocated; 0 = not recorded
    std::unordered_map<std::string, BaselineRef> baselines;
 };
 

@@ -14,7 +14,9 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <concepts>
+#include <filesystem>
 #include <format>
 #include <ranges>
 #include <span>
@@ -196,6 +198,30 @@ public:
          "bench rest phase: silent={} focusOnly={} focusRows={} resultsSoFar={}",
          m_console.silent(), m_cli.focusOnly, m_cli.focusVariants.size(), m_results.size());
       (runSpan(spans, false), ...);
+      archiveReport(m_cli.outputPath);
+   }
+
+   // Timestamped snapshot of the merged report: <dir>/history/<stem>_<time><ext>.
+   void archiveReport(const std::string& outputPath)
+   {
+      namespace fs = std::filesystem;
+      const fs::path out(outputPath);
+      const fs::path dir = out.parent_path() / "history";
+      std::error_code ec;
+      fs::create_directories(dir, ec);
+      if (ec)
+      {
+         benchLogFmt(m_console.getLogger(), nbl::system::ILogger::ELL_WARNING,
+            "could not create {} ({}), report not archived", dir.string(), ec.message());
+         return;
+      }
+      const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+      const auto local = std::chrono::zoned_time{std::chrono::current_zone(), now}.get_local_time();
+      const std::string stamp = std::format("{:%Y-%m-%d_%H%M%S}", local);
+      const fs::path snapshot = dir / (out.stem().string() + "_" + stamp + out.extension().string());
+      size_t preservedCount = 0;
+      if (benchmark_json::writeReportFile(snapshot.string(), m_device, m_baselines, m_results, m_console.getLogger(), &preservedCount))
+         benchLogFmt(m_console.getLogger(), nbl::system::ILogger::ELL_INFO, "Archived report to {}", snapshot.string());
    }
 
    struct CliConfig
@@ -380,16 +406,18 @@ protected:
    void registerVariant(std::span<const std::string> name) { m_aggregator.m_console.registerVariant(name); }
    void registerVariant(std::initializer_list<std::string_view> name) { m_aggregator.m_console.registerVariant(name); }
 
-   void record(core::vector<core::string> name, const TimingResult& t, const PipelineStats& s)
+   // tableBytes -> "table_bytes" in the JSON, 0 = not recorded
+   void record(core::vector<core::string> name, const TimingResult& t, const PipelineStats& s, uint64_t tableBytes = 0)
    {
       Workload w{.shape = m_workloadShape};
       w.benchDispatches = w.shape.samplesPerDispatch ? uint32_t(t.totalSamples / w.shape.samplesPerDispatch) : 0;
 
       Result r;
-      r.name     = std::move(name);
-      r.timing   = t;
-      r.stats    = s;
-      r.workload = w;
+      r.name       = std::move(name);
+      r.timing     = t;
+      r.stats      = s;
+      r.workload   = w;
+      r.tableBytes = tableBytes;
       m_aggregator.appendAndLog(std::move(r));
    }
 

@@ -5,12 +5,14 @@
 #include "nbl/examples/examples.hpp"
 #include <nbl/builtin/hlsl/sampling/alias_table_builder.h>
 #include <nbl/builtin/hlsl/sampling/cumulative_probability_builder.h>
-#include <nbl/builtin/hlsl/sampling/stochastic_lightcut_tree.hlsl> // shared 32 B pack contract
-#include "app_resources/common/discrete_sampler_bench.hlsl"
+#include "app_resources/common/discrete_sampler_bench.hlsl" // sets NBL_LIGHTCUT_TREE_ARITY, must precede the library
+#include <nbl/builtin/hlsl/sampling/stochastic_lightcut_tree.hlsl>
+#include <nbl/builtin/hlsl/morton.hlsl>
 #include "nbl/examples/Benchmark/IBenchmark.h"
 #include "nbl/examples/Benchmark/GPUBenchmarkHelper.h"
 
 #include <random>
+#include <execution>
 
 using namespace nbl;
 
@@ -26,17 +28,10 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       CumProbCompare,
       CumProbYolo,
       CumProbEytzinger,
-      LightcutTree,
+      LightcutTree4,
+      LightcutTree8,
       Count
    };
-
-   // CWBVH-4 packed records: same canonical 32 B layout the renderer uses, from the builtin library. 
-   // The bench fills them via the library pack helpers
-   // so it benchmarks the exact encode/decode the renderer ships, with no drifting copy.
-   using LightcutTreeWideNodeRecord = nbl::hlsl::sampling::LightcutTreePackedWideNode;
-   using LightcutTreeLeafRecord     = nbl::hlsl::sampling::LightcutTreePackedLeaf;
-   static_assert(sizeof(LightcutTreeWideNodeRecord) == 32, "Wide-node record must be 32 B (CWBVH-4)");
-   static_assert(sizeof(LightcutTreeLeafRecord) == 32, "Leaf record must be 32 B");
 
    struct SetupData
    {
@@ -49,9 +44,10 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       GPUBenchmarkHelper::ShaderVariant cumProbVariant;
       GPUBenchmarkHelper::ShaderVariant cumProbYoloVariant;
       GPUBenchmarkHelper::ShaderVariant cumProbEytzingerVariant;
-      GPUBenchmarkHelper::ShaderVariant lightcutTreeVariant;
+      GPUBenchmarkHelper::ShaderVariant lightcutTree4Variant;
+      GPUBenchmarkHelper::ShaderVariant lightcutTree8Variant;
       hlsl::uint32_t3                   dispatchGroupCount;
-      uint64_t                          targetBudgetMs = 400; // wall-clock budget per sweep row
+      uint64_t                          targetBudgetMs = 1; // wall-clock budget per sweep row
       // N values the sweep cycles through. Dispatch count per row is auto-sized
       // by runTimedBudgeted to hit the budget.
       std::span<const uint32_t> sweepNs;
@@ -93,18 +89,15 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
 
       // Shared output buffer (size only depends on thread count). GPU writes via BDA and
       // nothing reads it on the CPU.
-      m_outputBuf = createBdaOutputBuffer(totalThreads * sizeof(uint32_t)).buf;
-
-      // Pipelines (N-independent; only push constants change per run). Indices
+      m_outputBuf = createBdaOutputBuffer(totalThreads * sizeof(uint32_t)).buf;      // Pipelines (N-independent; only push constants change per run). Indices
       // into m_pipelines (GPUBenchmarkHelper) are stored in the same order as SamplerKind
       // so the sweep's variant table can index by enum directly.
       m_pipelineIdx[static_cast<size_t>(SamplerKind::AliasPackedA)]     = createPipeline(data.packedAliasAVariant, m_assetMgr, sizeof(PackedAliasABPushConstants), "alias-packed-A");
       m_pipelineIdx[static_cast<size_t>(SamplerKind::AliasPackedB)]     = createPipeline(data.packedAliasBVariant, m_assetMgr, sizeof(PackedAliasABPushConstants), "alias-packed-B");
       m_pipelineIdx[static_cast<size_t>(SamplerKind::CumProbCompare)]   = createPipeline(data.cumProbVariant, m_assetMgr, sizeof(CumProbPushConstants), "cumprob-comparator");
       m_pipelineIdx[static_cast<size_t>(SamplerKind::CumProbYolo)]      = createPipeline(data.cumProbYoloVariant, m_assetMgr, sizeof(CumProbPushConstants), "cumprob-yolo");
-      m_pipelineIdx[static_cast<size_t>(SamplerKind::CumProbEytzinger)] = createPipeline(data.cumProbEytzingerVariant, m_assetMgr, sizeof(CumProbPushConstants), "cumprob-eytzinger");
-      m_pipelineIdx[static_cast<size_t>(SamplerKind::LightcutTree)]     = createPipeline(data.lightcutTreeVariant, m_assetMgr, sizeof(LightcutTreePushConstants), "lightcut-tree");
-   }
+      m_pipelineIdx[static_cast<size_t>(SamplerKind::CumProbEytzinger)] = createPipeline(data.cumProbEytzingerVariant, m_assetMgr, sizeof(CumProbPushConstants), "cumprob-eytzinger");      m_pipelineIdx[static_cast<size_t>(SamplerKind::LightcutTree4)]    = createPipeline(data.lightcutTree4Variant, m_assetMgr, sizeof(LightcutTreePushConstants), "lightcut-tree-4ary");
+      m_pipelineIdx[static_cast<size_t>(SamplerKind::LightcutTree8)]    = createPipeline(data.lightcutTree8Variant, m_assetMgr, sizeof(LightcutTreePushConstants), "lightcut-tree-8ary");   }
 
    // Rows are synthesized per (N, variant), not a single named entry, so
    // each row checks cli.focusVariants individually. The aggregator's silent
@@ -119,23 +112,23 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       for (const uint32_t N : m_sweepNs)
       {
          const std::string nStr = std::format("N={}", N);
-         bool              built = false;
+         // only build the tables of rows that will actually run, the large-N trees cost GBs of host memory
+         bool runs[size_t(SamplerKind::Count)] = {};
+         bool any = false;
          for (const auto& [family, leaf, kind] : kSweepVariants)
          {
-            core::vector<core::string> name      = {nStr, family, leaf};
-            const bool                 inFocus   = isFocused(name);
-            const bool                 shouldRun = focusedPhase ? inFocus : (!inFocus && !isFocusOnly());
-            if (!shouldRun)
-               continue;
-            if (!built)
-            {
-               buildAndUpload(N);
-               built = true;
-            }
-            runSingle(N, std::move(name), kind, kWarmupDispatches);
+            const core::vector<core::string> name    = {nStr, family, leaf};
+            const bool                       inFocus = isFocused(name);
+            runs[size_t(kind)] = (focusedPhase ? inFocus : (!inFocus && !isFocusOnly())) && m_pipelineIdx[size_t(kind)] != InvalidPipelineIndex;
+            any |= runs[size_t(kind)];
          }
-         if (built)
-            releaseTables();
+         if (!any)
+            continue;
+         buildAndUpload(N, runs);
+         for (const auto& [family, leaf, kind] : kSweepVariants)
+            if (runs[size_t(kind)])
+               runSingle(N, {nStr, family, leaf}, kind, kWarmupDispatches);
+         releaseTables();
       }
    }
 
@@ -152,11 +145,18 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       {"AliasTable", "packed B, 8 B", SamplerKind::AliasPackedB},
       {"CumulativeProbability", "comparator", SamplerKind::CumProbCompare},
       {"CumulativeProbability", "YOLO", SamplerKind::CumProbYolo},
-      {"CumulativeProbability", "Eytzinger", SamplerKind::CumProbEytzinger},
-      {"StochasticLightcutTree", "4-ary heap, unpacked BDA", SamplerKind::LightcutTree},
+      {"CumulativeProbability", "Eytzinger", SamplerKind::CumProbEytzinger},      {"StochasticLightcutTree", "4-ary heap, unpacked BDA", SamplerKind::LightcutTree4},
+      {"StochasticLightcutTree", "8-ary heap, unpacked BDA", SamplerKind::LightcutTree8},
    };
 
-   void buildAndUpload(const uint32_t N)
+   // one packed tree per benched arity, over the same leaves
+   struct LightcutTreeData
+   {
+      core::smart_refctd_ptr<IGPUBuffer> nodes;
+      uint32_t                           firstLeafIdx = 0;
+   };
+
+   void buildAndUpload(const uint32_t N, const bool (&runs)[size_t(SamplerKind::Count)])
    {
       m_currentN = N;
 
@@ -166,39 +166,79 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       for (uint32_t i = 0; i < N; i++)
          weights[i] = dist(rng);
 
-      // Build the alias table SoA, then pack it for variants A and B.
-      std::vector<float>    aliasProb;
-      std::vector<uint32_t> aliasIdx;
-      std::vector<float>    aliasPdf;
-      m_aliasTableN = sampling::AliasTableBuilder<float>::build({weights}, aliasProb, aliasIdx, aliasPdf);
+      if (runs[size_t(SamplerKind::AliasPackedA)] || runs[size_t(SamplerKind::AliasPackedB)])
+      {
+         // Build the alias table SoA, then pack it for variants A and B.
+         std::vector<float>    aliasProb;
+         std::vector<uint32_t> aliasIdx;
+         std::vector<float>    aliasPdf;
+         m_aliasTableN = sampling::AliasTableBuilder<float>::build({weights}, aliasProb, aliasIdx, aliasPdf);
 
-      constexpr uint32_t                              kPackedLog2N = 26u;
-      std::vector<uint32_t>                           packedA(m_aliasTableN);
-      std::vector<sampling::PackedAliasEntryB<float>> packedB(m_aliasTableN);
-      sampling::AliasTableBuilder<float>::packA<kPackedLog2N>({aliasProb}, {aliasIdx}, packedA.data());
-      sampling::AliasTableBuilder<float>::packB<kPackedLog2N>({aliasProb}, {aliasIdx}, {aliasPdf}, packedB.data());
+         constexpr uint32_t                              kPackedLog2N = 26u;
+         std::vector<uint32_t>                           packedA(m_aliasTableN);
+         std::vector<sampling::PackedAliasEntryB<float>> packedB(m_aliasTableN);
+         sampling::AliasTableBuilder<float>::packA<kPackedLog2N>({aliasProb}, {aliasIdx}, packedA.data(), {aliasPdf});
+         sampling::AliasTableBuilder<float>::packB<kPackedLog2N>({aliasProb}, {aliasIdx}, {aliasPdf}, packedB.data());
 
-      // Cumulative probability (N-1 entries, last bucket implicitly 1.0)
-      std::vector<float> cumProb(N - 1u);
-      sampling::computeNormalizedCumulativeHistogram({weights}, cumProb.data());
+         m_aliasPdfBuf     = createBdaBuffer(aliasPdf.data(), m_aliasTableN * sizeof(float));
+         m_packedAliasABuf = createBdaBuffer(packedA.data(), m_aliasTableN * sizeof(uint32_t));
+         m_packedAliasBBuf = createBdaBuffer(packedB.data(), m_aliasTableN * sizeof(sampling::PackedAliasEntryB<float>));
+      }
 
-      // Eytzinger level-order tree: 2*P entries where P = nextPot(N)
-      const uint32_t     eytzingerP        = sampling::eytzingerLeafCount(N);
-      const uint32_t     eytzingerTreeSize = 2u * eytzingerP;
-      std::vector<float> cumProbEytzinger(eytzingerTreeSize);
-      sampling::buildEytzinger({weights}, cumProbEytzinger.data());
+      if (runs[size_t(SamplerKind::CumProbCompare)] || runs[size_t(SamplerKind::CumProbYolo)])
+      {
+         // Cumulative probability (N-1 entries, last bucket implicitly 1.0)
+         std::vector<float> cumProb(N - 1u);
+         sampling::computeNormalizedCumulativeHistogram({weights}, cumProb.data());
+         m_cumProbBuf = createBdaBuffer(cumProb.data(), (N - 1u) * sizeof(float));
+      }
 
-      m_aliasPdfBuf         = createBdaBuffer(aliasPdf.data(), m_aliasTableN * sizeof(float));
-      m_packedAliasABuf     = createBdaBuffer(packedA.data(), m_aliasTableN * sizeof(uint32_t));
-      m_packedAliasBBuf     = createBdaBuffer(packedB.data(), m_aliasTableN * sizeof(sampling::PackedAliasEntryB<float>));
-      m_cumProbBuf          = createBdaBuffer(cumProb.data(), (N - 1u) * sizeof(float));
-      m_cumProbEytzingerBuf = createBdaBuffer(cumProbEytzinger.data(), eytzingerTreeSize * sizeof(float));
+      if (runs[size_t(SamplerKind::CumProbEytzinger)])
+      {
+         // Eytzinger level-order split keys: P entries where P = nextPot(N)
+         const uint32_t     eytzingerTreeSize = sampling::eytzingerLeafCount(N);
+         std::vector<float> cumProbEytzinger(eytzingerTreeSize);
+         sampling::buildEytzinger({weights}, cumProbEytzinger.data());
+         m_cumProbEytzingerBuf = createBdaBuffer(cumProbEytzinger.data(), eytzingerTreeSize * sizeof(float));
+      }
 
-      // Build a 4-ary light-cut tree with N synthetic leaves at random positions
-      // in a unit cube around the origin. Powers reuse the alias table's weight
-      // distribution so the same N gives comparable signal scale. Leaves are
-      // padded to the next power of 4 so the heap is complete.
-      buildLightcutTree(N, weights);
+      // Powers reuse the alias table's weights so the same N gives comparable signal scale.
+      m_lightcutNumLeaves = N;
+      if (runs[size_t(SamplerKind::LightcutTree4)] || runs[size_t(SamplerKind::LightcutTree8)])
+      {
+         const core::vector<SLightcutLeaf> leaves = makeSortedLeaves(N, weights);
+         if (runs[size_t(SamplerKind::LightcutTree4)])
+            m_lightcutTree4 = buildLightcutTree<4u>(leaves);
+         if (runs[size_t(SamplerKind::LightcutTree8)])
+            m_lightcutTree8 = buildLightcutTree<8u>(leaves);
+      }
+   }
+
+   struct SLightcutLeaf
+   {
+      uint32_t code;
+      uint32_t id;
+      float    c[3];
+      float    power;
+   };
+
+   // same Morton leaf order as ex40, or every interior bbox spans the whole cube
+   static core::vector<SLightcutLeaf> makeSortedLeaves(const uint32_t N, const std::vector<float>& powers)
+   {
+      std::mt19937                          rng(0xC0FFEEu + N);
+      std::uniform_real_distribution<float> posDist(-1.0f, 1.0f);
+      core::vector<SLightcutLeaf>           leaves(N);
+      const auto q = [](const float x) { return uint16_t(std::clamp((x + 1.f) * 512.f, 0.f, 1023.f)); };
+      for (uint32_t i = 0; i < N; ++i)
+      {
+         SLightcutLeaf& l = leaves[i];
+         l.c[0] = posDist(rng); l.c[1] = posDist(rng); l.c[2] = posDist(rng);
+         l.power = powers[i];
+         l.id    = i;
+         l.code  = hlsl::morton::code<false, 10, 3>::create(hlsl::uint16_t3(q(l.c[0]), q(l.c[1]), q(l.c[2]))).value;
+      }
+      std::sort(std::execution::par_unseq, leaves.begin(), leaves.end(), [](const SLightcutLeaf& a, const SLightcutLeaf& b) { return a.code != b.code ? a.code < b.code : a.id < b.id; });
+      return leaves;
    }
 
    void releaseTables()
@@ -208,71 +248,65 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       m_packedAliasBBuf     = nullptr;
       m_cumProbBuf          = nullptr;
       m_cumProbEytzingerBuf = nullptr;
-      m_lightcutNodesBuf    = nullptr;
-      m_lightcutLeavesBuf   = nullptr;
+      m_lightcutTree4       = {};
+      m_lightcutTree8       = {};
    }
 
-   // Pad to next power of 4; min 1.
-   static uint32_t nextPowerOf4(uint32_t n)
+   // Pad to the next power of the arity; min 1.
+   template<uint32_t Arity>
+   static uint32_t nextPowerOfArity(uint32_t n)
    {
       if (n <= 1) return 1;
+      const uint32_t log2Arity = std::countr_zero(Arity);
       uint32_t p = std::bit_ceil(n);
-      if ((std::countr_zero(p) & 1u) != 0u)
+      while ((std::countr_zero(p) % log2Arity) != 0u)
          p <<= 1u;
       return p;
    }
 
-   // Build a 4-ary CWBVH-4 packed light-cut tree. Two phases:
+   // Build a CWBVH-N packed light-cut tree. Two phases:
    //  1) bottom-up bbox-union + power-sum into a temporary decoded heap;
-   //  2) per-wide-node, quantise the 4 children's bboxes / powers into a 32 B
-   //     packed record and emit. Mirrors ex40's CLightTree.cpp builder.
-   void buildLightcutTree(uint32_t N, const std::vector<float>& powers)
+   //  2) per-wide-node, quantise the children's bboxes / powers into a packed
+   //     record and emit. Mirrors ex40's CLightTree.cpp builder.
+   template<uint32_t Arity>
+   LightcutTreeData buildLightcutTree(const core::vector<SLightcutLeaf>& leaves)
    {
-      const uint32_t numLeavesPadded = nextPowerOf4(N);
-      const uint32_t numNodes        = (numLeavesPadded - 1u) / 3u;
-      m_lightcutFirstLeafIdx         = numNodes;
-      m_lightcutNumLeaves            = N;
+      // CWBVH-N packed wide nodes filled via the library pack helpers, so the bench runs the exact
+      // encode/decode the renderer ships. No leaf records: leaf index == emitter id, same as ex40.
+      using wide_node_t = nbl::hlsl::sampling::LightcutTreePackedWideNode<Arity>;
+      static_assert(sizeof(wide_node_t) == 16u + 16u * wide_node_t::ChildTaps, "Wide-node record must be 16 B + one uint4 per 4 children");
 
-      // Decoded heap: leaves at [numNodes, numNodes+numLeavesPadded); internals at [0, numNodes).
+      const uint32_t N               = uint32_t(leaves.size());
+      const uint32_t numLeavesPadded = nextPowerOfArity<Arity>(N);
+      const uint32_t numNodes        = (numLeavesPadded - 1u) / (Arity - 1u);
+      // Real leaves are a prefix, so only the deepest level's first ceil(N/Arity) parents need storing.
+      const uint32_t numNodesStored = numNodes == 0u ? 0u : numNodes - numLeavesPadded / Arity + (N + Arity - 1u) / Arity;
+
       struct Decoded { float mn[3]; float mx[3]; float power; };
-      const uint32_t totalHeap = numNodes + numLeavesPadded;
-      std::vector<Decoded> heap(totalHeap, Decoded{});
-
-      std::vector<LightcutTreeLeafRecord> leaves(numLeavesPadded, LightcutTreeLeafRecord{});
-      std::mt19937 rng(0xC0FFEEu + N);
-      std::uniform_real_distribution<float> posDist(-1.0f, 1.0f);
+      std::vector<Decoded> internals(numNodesStored);
       constexpr float kHalfExt = 0.025f;
-      for (uint32_t i = 0; i < numLeavesPadded; ++i)
+      const auto node = [&](const uint32_t h) -> Decoded
       {
-         Decoded& d = heap[numNodes + i];
-         if (i < N)
+         if (h < numNodesStored)
+            return internals[h];
+         if (h >= numNodes && h - numNodes < N)
          {
-            const float cx = posDist(rng), cy = posDist(rng), cz = posDist(rng);
-            d.mn[0] = cx - kHalfExt; d.mn[1] = cy - kHalfExt; d.mn[2] = cz - kHalfExt;
-            d.mx[0] = cx + kHalfExt; d.mx[1] = cy + kHalfExt; d.mx[2] = cz + kHalfExt;
-            d.power = powers[i];
-            leaves[i].bboxMin = hlsl::float32_t3(d.mn[0], d.mn[1], d.mn[2]);
-            leaves[i].bboxMax = hlsl::float32_t3(d.mx[0], d.mx[1], d.mx[2]);
-            leaves[i].emitterID  = i;
+            const SLightcutLeaf& l = leaves[h - numNodes];
+            return Decoded{{l.c[0] - kHalfExt, l.c[1] - kHalfExt, l.c[2] - kHalfExt}, {l.c[0] + kHalfExt, l.c[1] + kHalfExt, l.c[2] + kHalfExt}, l.power};
          }
-         else
-         {
-            d.power = 0.f;
-            // Padding: bbox stays zero; lightcutTreeChildWeight short-circuits on power<=0.
-            leaves[i].emitterID = nbl::hlsl::sampling::LightcutTreePackedNoEmitter;
-         }
-      }
+         return Decoded{};
+      };
 
-      // Bottom-up merge: each internal node is the bbox-union + power-sum of its 4 children.
-      for (int32_t W = int32_t(numNodes) - 1; W >= 0; --W)
+      // Bottom-up merge: each internal node is the bbox-union + power-sum of its children.
+      for (int32_t W = int32_t(numNodesStored) - 1; W >= 0; --W)
       {
-         Decoded& p = heap[uint32_t(W)];
+         Decoded& p = internals[uint32_t(W)];
          p.mn[0] = p.mn[1] = p.mn[2] = +std::numeric_limits<float>::infinity();
          p.mx[0] = p.mx[1] = p.mx[2] = -std::numeric_limits<float>::infinity();
          p.power = 0.f;
-         for (uint32_t s = 0; s < 4; ++s)
+         for (uint32_t s = 0; s < Arity; ++s)
          {
-            const Decoded& c = heap[4u * uint32_t(W) + 1u + s];
+            const Decoded c = node(Arity * uint32_t(W) + 1u + s);
             if (!(c.power > 0.f)) continue;
             for (uint32_t a = 0; a < 3; ++a)
             {
@@ -288,40 +322,45 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
          }
       }
 
-      // Encode each wide-node in CWBVH-4 packed form.
-      std::vector<LightcutTreeWideNodeRecord> wideNodes(numNodes, LightcutTreeWideNodeRecord{});
-      for (uint32_t W = 0; W < numNodes; ++W)
+      // the leaf mask follows the full heap's numNodes, not the stored prefix
+      std::vector<wide_node_t> wideNodes(numNodesStored, wide_node_t{});
+      for (uint32_t W = 0; W < numNodesStored; ++W)
       {
          namespace pk = nbl::hlsl::sampling;
-         const Decoded& parent = heap[W];
-         const float ext[3] = { parent.mx[0] - parent.mn[0], parent.mx[1] - parent.mn[1], parent.mx[2] - parent.mn[2] };
-         // One shared exponent for all 3 axes (largest extent picks the grid). Same library pack
-         // contract as the renderer, including ceil+floor-to-1 relative power.
-         const uint32_t expS  = pk::lightcutTreePickBiasedExp(std::max({ext[0], ext[1], ext[2]}));
-         const float    scale = pk::lightcutTreeBiasedExpToScale(expS);
+         const Decoded& parent = internals[W];
+         const hlsl::float32_t3 ext(parent.mx[0] - parent.mn[0], parent.mx[1] - parent.mn[1], parent.mx[2] - parent.mn[2]);
+         const hlsl::uint32_t3  expS  = pk::lightcutTreePickBiasedExp(ext);
+         const hlsl::float32_t3 scale = pk::lightcutTreeBiasedExpToScale(expS);
 
-         const float parentPowerSafe = parent.power > 0.f ? parent.power : 1.f;
-         uint32_t     childLeafMask  = 0u;
-         uint32_t     childPacked[4] = {0u, 0u, 0u, 0u};
-         for (uint32_t s = 0; s < 4; ++s)
+         float maxSiblingPower = 0.f;
+         for (uint32_t s = 0; s < Arity; ++s)
+            maxSiblingPower = std::max(maxSiblingPower, node(Arity * W + 1u + s).power);
+         const float maxSiblingPowerSafe = maxSiblingPower > 0.f ? maxSiblingPower : 1.f;
+         uint32_t    childLeafMask       = 0u;
+         // padded to whole uint4 taps, the slots past Arity stay zero
+         uint32_t     childPacked[4u * wide_node_t::ChildTaps] = {};
+         for (uint32_t s = 0; s < Arity; ++s)
          {
-            const uint32_t childHeap = 4u * W + 1u + s;
+            const uint32_t childHeap = Arity * W + 1u + s;
             if (childHeap >= numNodes)
                childLeafMask |= (1u << s);
-            const Decoded& ch = heap[childHeap];
+            const Decoded  ch = node(childHeap);
             const hlsl::float32_t3 loRel(ch.mn[0] - parent.mn[0], ch.mn[1] - parent.mn[1], ch.mn[2] - parent.mn[2]);
             const hlsl::float32_t3 hiRel(ch.mx[0] - parent.mn[0], ch.mx[1] - parent.mn[1], ch.mx[2] - parent.mn[2]);
-            childPacked[s] = pk::lightcutTreePackChild(loRel, hiRel, scale, ch.power, parentPowerSafe);
+            childPacked[s] = pk::lightcutTreePackChild(loRel, hiRel, scale, ch.power, maxSiblingPowerSafe);
          }
 
-         LightcutTreeWideNodeRecord& wn = wideNodes[W];
-         wn.origin      = hlsl::float32_t3(parent.mn[0], parent.mn[1], parent.mn[2]);
-         wn.powExpMask  = pk::lightcutTreePackPowExpMask(parent.power, expS, childLeafMask);
-         wn.childPacked = hlsl::uint32_t4(childPacked[0], childPacked[1], childPacked[2], childPacked[3]);
+         wide_node_t& wn = wideNodes[W];
+         wn.origin     = hlsl::float32_t3(parent.mn[0], parent.mn[1], parent.mn[2]);
+         wn.expMask    = pk::lightcutTreePackExpMask(expS, childLeafMask);
+         for (uint32_t q = 0; q < wide_node_t::ChildTaps; ++q)
+            wn.childPacked[q] = hlsl::uint32_t4(childPacked[4u * q], childPacked[4u * q + 1u], childPacked[4u * q + 2u], childPacked[4u * q + 3u]);
       }
 
-      m_lightcutNodesBuf  = createBdaBuffer(wideNodes.data(), wideNodes.size() * sizeof(LightcutTreeWideNodeRecord));
-      m_lightcutLeavesBuf = createBdaBuffer(leaves.data(),    leaves.size()    * sizeof(LightcutTreeLeafRecord));
+      LightcutTreeData tree;
+      tree.nodes        = createBdaBuffer(wideNodes.data(), wideNodes.size() * sizeof(wide_node_t));
+      tree.firstLeafIdx = numNodes;
+      return tree;
    }
 
    void runSingle(uint32_t N, core::vector<core::string> name, SamplerKind kind, uint32_t warmupIterations)
@@ -333,8 +372,7 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
       if (!pe)
          return;
 
-      const TimingResult timingResult = runTimedBudgeted(warmupIterations, getTargetBudgetMs(),
-         [&](IGPUCommandBuffer* cb)
+      const DispatchFn bindOnce = [&](IGPUCommandBuffer* cb)
          {
             if (kind == SamplerKind::AliasPackedA || kind == SamplerKind::AliasPackedB)
             {
@@ -345,18 +383,14 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
                pc.tableSize                  = m_aliasTableN;
                defaultBindAndPush(cb, *pe, pc);
             }
-            else if (kind == SamplerKind::LightcutTree)
+            else if (kind == SamplerKind::LightcutTree4 || kind == SamplerKind::LightcutTree8)
             {
-               LightcutTreePushConstants pc = {};
-               pc.nodesAddress              = m_lightcutNodesBuf->getDeviceAddress();
-               pc.leavesAddress             = m_lightcutLeavesBuf->getDeviceAddress();
-               pc.outputAddress             = m_outputBuf->getDeviceAddress();
-               pc.firstLeafIdx              = m_lightcutFirstLeafIdx;
+               const LightcutTreeData&   tree = kind == SamplerKind::LightcutTree4 ? m_lightcutTree4 : m_lightcutTree8;
+               LightcutTreePushConstants pc   = {};
+               pc.nodesAddress                = tree.nodes->getDeviceAddress();
+               pc.outputAddress               = m_outputBuf->getDeviceAddress();
+               pc.firstLeafIdx                = tree.firstLeafIdx;
                pc.numLeaves                 = m_lightcutNumLeaves;
-               // Shading point at origin, normal +Y; matches the synthetic tree's
-               // leaf cube so weights are well-conditioned for every variant of N.
-               pc.shadingPoint              = hlsl::float32_t3(0.f, 0.f, 0.f);
-               pc.shadingNormal             = hlsl::float32_t3(0.f, 1.f, 0.f);
                defaultBindAndPush(cb, *pe, pc);
             }
             else
@@ -368,11 +402,27 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
                pc.tableSize             = N;
                defaultBindAndPush(cb, *pe, pc);
             }
-         },
-         [this](IGPUCommandBuffer* cb) { defaultDispatch(cb); },
-         samplesForCurrentRow());
+         };
+      const DispatchFn dispatchOne = [this](IGPUCommandBuffer* cb) { defaultDispatch(cb); };
 
-      record(std::move(name), timingResult, pe->stats);
+      const TimingResult timingResult = runTimedBudgeted(warmupIterations, getTargetBudgetMs(), bindOnce, dispatchOne, std::max(samplesForCurrentRow(), DiscreteBenchWindowsPerRow));
+
+      // table bytes for the row, same buffers the push constants point at
+      uint64_t tableBytes = 0;
+      if (kind == SamplerKind::AliasPackedA)
+         tableBytes = m_packedAliasABuf->getSize() + m_aliasPdfBuf->getSize();
+      else if (kind == SamplerKind::AliasPackedB)
+         tableBytes = m_packedAliasBBuf->getSize() + m_aliasPdfBuf->getSize();
+      else if (kind == SamplerKind::LightcutTree4)
+         tableBytes = m_lightcutTree4.nodes->getSize();
+      else if (kind == SamplerKind::LightcutTree8)
+         tableBytes = m_lightcutTree8.nodes->getSize();
+      else if (kind == SamplerKind::CumProbEytzinger)
+         tableBytes = m_cumProbEytzingerBuf->getSize();
+      else
+         tableBytes = m_cumProbBuf->getSize();
+
+      record(std::move(name), timingResult, pe->stats, tableBytes);
    }
 
    core::smart_refctd_ptr<IAssetManager> m_assetMgr;
@@ -387,11 +437,9 @@ class CDiscreteSamplerBenchmark : public GPUBenchmark
    core::smart_refctd_ptr<IGPUBuffer> m_cumProbBuf;
    core::smart_refctd_ptr<IGPUBuffer> m_cumProbEytzingerBuf;
 
-   // Light-cut tree buffers + heap metadata (firstLeafIdx + unpadded N).
-   core::smart_refctd_ptr<IGPUBuffer> m_lightcutNodesBuf;
-   core::smart_refctd_ptr<IGPUBuffer> m_lightcutLeavesBuf;
-   uint32_t                           m_lightcutFirstLeafIdx = 0;
-   uint32_t                           m_lightcutNumLeaves    = 0;
+   LightcutTreeData m_lightcutTree4;
+   LightcutTreeData m_lightcutTree8;
+   uint32_t         m_lightcutNumLeaves = 0;
 
    // Shared
    core::smart_refctd_ptr<IGPUBuffer> m_outputBuf;

@@ -35,13 +35,15 @@ struct[raypayload] DebugPayload
 // Distance (world units) from the probe -> colour. near = red, mid = green,
 // far = blue. kProbeMaxDist is the scene scale; the ramp saturates beyond it.
 static const float kProbeMaxDist = 6.0f; // ~scene width in metres; tune per scene
-float32_t3         distHeat(float dist)
+
+// c0 at t = 0, c1 at 0.5, c2 at 1
+float32_t3 ramp3(const float32_t3 c0, const float32_t3 c1, const float32_t3 c2, const float t)
+{ return (t < 0.5f) ? lerp(c0, c1, t * 2.0f) : lerp(c1, c2, (t - 0.5f) * 2.0f); }
+
+float32_t3 distHeat(float dist)
 {
-   const float      t        = clamp(dist * (1.0f / kProbeMaxDist), 0.0f, 1.0f);
-   const float32_t3 cClose   = float32_t3(1.0f, 0.15f, 0.0f);
-   const float32_t3 cMid     = float32_t3(0.0f, 1.0f, 0.2f);
-   const float32_t3 cDistant = float32_t3(0.0f, 0.3f, 1.0f);
-   return (t < 0.5f) ? lerp(cClose, cMid, t * 2.0f) : lerp(cMid, cDistant, (t - 0.5f) * 2.0f);
+   const float t = clamp(dist * (1.0f / kProbeMaxDist), 0.0f, 1.0f);
+   return ramp3(float32_t3(1.0f, 0.15f, 0.0f), float32_t3(0.0f, 1.0f, 0.2f), float32_t3(0.0f, 0.3f, 1.0f), t);
 }
 
 // EXACT mirror of the descent's distSq (stochastic_lightcut_tree.hlsl
@@ -86,11 +88,8 @@ float32_t3 wireColor(float32_t3 heat, float prox, bool onPath)
 // cluster wireframes so siblings at the same level read as a coherent shell.
 float32_t3 depthColor(uint32_t depth, uint32_t maxDepth)
 {
-   const float      t     = float(depth) / float(max(maxDepth, 1u));
-   const float32_t3 cRoot = float32_t3(0.40f, 0.0f, 0.60f);
-   const float32_t3 cMid  = float32_t3(0.10f, 0.55f, 0.55f);
-   const float32_t3 cLeaf = float32_t3(0.20f, 0.85f, 0.25f);
-   return (t < 0.5f) ? lerp(cRoot, cMid, t * 2.0f) : lerp(cMid, cLeaf, (t - 0.5f) * 2.0f);
+   const float t = float(depth) / float(max(maxDepth, 1u));
+   return ramp3(float32_t3(0.40f, 0.0f, 0.60f), float32_t3(0.10f, 0.55f, 0.55f), float32_t3(0.20f, 0.85f, 0.25f), t);
 }
 
 // Vivid per-emitter color so adjacent lights read as distinct outlines. PCG-style
@@ -104,25 +103,12 @@ float32_t3 emitterColor(uint32_t emitterID)
    h ^= h >> 15u;
    h *= 0x846CA68Bu;
    h ^= h >> 16u;
-   const float hueDeg = float(h & 0xFFFFFFu) * (360.0f / 16777216.0f);
-   const float c      = 1.0f; // saturation * value -> max chroma
-   const float hp     = hueDeg * (1.0f / 60.0f); // [0,6)
-   const float x      = c * (1.0f - abs(fmod(hp, 2.0f) - 1.0f));
-   float32_t3  rgb;
-   if (hp < 1.0f)
-      rgb = float32_t3(c, x, 0.0f);
-   else if (hp < 2.0f)
-      rgb = float32_t3(x, c, 0.0f);
-   else if (hp < 3.0f)
-      rgb = float32_t3(0.0f, c, x);
-   else if (hp < 4.0f)
-      rgb = float32_t3(0.0f, x, c);
-   else if (hp < 5.0f)
-      rgb = float32_t3(x, 0.0f, c);
-   else
-      rgb = float32_t3(c, 0.0f, x);
-   return rgb;
+   const float hp = float(h & 0xFFFFFFu) * (6.0f / 16777216.0f); // hue sextant in [0,6)
+   // fully saturated, full value HSV to RGB
+   return saturate(abs(fmod(hp + float32_t3(0.0f, 4.0f, 2.0f), 6.0f) - 3.0f) - 1.0f);
 }
+
+uint32_t heapParent(const uint32_t node) { return (node - 1u) / NBL_LIGHTCUT_TREE_ARITY; }
 
 // Is `node` an ancestor (or equal) of the deterministic-descent leaf? Walk the
 // leaf's parent chain upward. This reconstructs the full traversal path from a
@@ -139,7 +125,7 @@ bool onDescentPath(uint32_t node, uint32_t descentLeaf)
          return true;
       if (h == 0u)
          break;
-      h = (h - 1u) / 4u;
+      h = heapParent(h);
    }
    return false;
 }
@@ -174,6 +160,23 @@ float aabbEdgeProximity(float32_t3 p, float32_t3 bMin, float32_t3 bMax)
    const float      mn  = min(d.x, min(d.y, d.z));
    const float      mx  = max(d.x, max(d.y, d.z));
    return d.x + d.y + d.z - mn - mx; // middle value = 2nd smallest
+}
+
+// keeps the nearest box the ray enters before bestT whose edge it lands within the wire thickness
+void testWire(const float32_t3 rayO, const float32_t3 rayD, const float tMin, const float32_t3 bMin, const float32_t3 bMax, const bool onPath, const float thickness, const float32_t3 heat,
+   NBL_REF_ARG(float) bestT, NBL_REF_ARG(bool) gotEdge, NBL_REF_ARG(float32_t3) edgeCol)
+{
+   const float t = rayAabbEnterT(rayO, rayD, tMin, bestT, bMin, bMax);
+   if (t >= 0.0f && t < bestT)
+   {
+      const float prox = aabbEdgeProximity(rayO + rayD * t, bMin, bMax);
+      if (prox < thickness)
+      {
+         bestT   = t;
+         gotEdge = true;
+         edgeCol = wireColor(heat, prox, onPath);
+      }
+   }
 }
 
 [shader("raygeneration")] void raygen()
@@ -231,28 +234,17 @@ float aabbEdgeProximity(float32_t3 p, float32_t3 bMin, float32_t3 bMax)
       const uint64_t pNodes = gScene.init.pLightTreeNodes;
 
       // Pass 1: precise leaf AABBs (the per-light wires). One bright color per emitterID.
-      float      bestT_p   = tHit;
-      bool       gotEdge_p = false;
-      float32_t3 edgeCol_p = col;
+      float                                         bestT_p   = tHit;
+      bool                                          gotEdge_p = false;
+      float32_t3                                    edgeCol_p = col;
+      const nbl::this_example::BDALightTreeLeafAccessor leafAcc = nbl::this_example::BDALightTreeLeafAccessor::create(gScene.init.pEmitters, gScene.init.numEmitters);
       NBL_HLSL_LOOP
       for (uint32_t l = 0u; l < gScene.init.numEmitters; ++l)
       {
          nbl::this_example::LightTreeLeaf leaf;
-         nbl::this_example::BDALightTreeLeafAccessor::create(gScene.init.pEmitters, gScene.init.numEmitters).template get<nbl::this_example::LightTreeLeaf, uint32_t>(l, leaf);
-         const uint32_t leafHeap = firstLeaf + l;
-         const bool     onPath   = onDescentPath(leafHeap, descentLeaf);
-         const float    t        = rayAabbEnterT(rayO, rayD, primary.tMin, bestT_p, leaf.bboxMin, leaf.bboxMax);
-         if (t >= 0.0f && t < bestT_p)
-         {
-            const float prox  = aabbEdgeProximity(rayO + rayD * t, leaf.bboxMin, leaf.bboxMax);
-            const float thick = onPath ? 0.07f : 0.03f;
-            if (prox < thick)
-            {
-               bestT_p   = t;
-               gotEdge_p = true;
-               edgeCol_p = wireColor(emitterColor(leaf.emitterID), prox, onPath);
-            }
-         }
+         leafAcc.template get<nbl::this_example::LightTreeLeaf, uint32_t>(l, leaf);
+         const bool onPath = onDescentPath(firstLeaf + l, descentLeaf);
+         testWire(rayO, rayD, primary.tMin, leaf.bboxMin, leaf.bboxMax, onPath, onPath ? 0.07f : 0.03f, emitterColor(leaf.emitterID), bestT_p, gotEdge_p, edgeCol_p);
       }
 
       // Pass 2: internal-cluster wireframes (every non-leaf child of every wide-node). Colored
@@ -263,59 +255,41 @@ float aabbEdgeProximity(float32_t3 p, float32_t3 bMin, float32_t3 bMax)
       bool           gotEdge_c = false;
       float32_t3     edgeCol_c = col;
       const uint32_t kMaxDepth = 10u;
-      NBL_HLSL_LOOP
-      for (uint32_t W = 0u; pNodes != 0 && W < firstLeaf; ++W)
+      if (pNodes != 0)
       {
-         const uint64_t addr = pNodes + uint64_t(W) * 32ull;
-         // Load + library-unpack the 32 B wide-node. a.w carries the leaf mask, so the all-leaf
-         // early-out skips the second tap + the unpack.
-         const uint32_t4 a        = vk::RawBufferLoad<uint32_t4>(addr + 0ull, 16u);
-         const uint32_t  leafMask = (a.w >> 24u) & 0xFu;
-         if (leafMask == 0xFu)
-            continue; // every child is a leaf, already drawn by Pass 1
-         const uint32_t4 b = vk::RawBufferLoad<uint32_t4>(addr + 16ull, 16u);
-         nbl::hlsl::sampling::LightcutTreePackedWideNode packed;
-         packed.origin      = asfloat(a.xyz);
-         packed.powExpMask  = a.w;
-         packed.childPacked = b;
-         const nbl::hlsl::sampling::LightcutTreeWideNode<float32_t> node = nbl::hlsl::sampling::lightcutTreeUnpackWideNode<float32_t>(packed);
-
-         uint32_t depth = 0u;
+         const nbl::this_example::BDALightTreeNodeAccessor nodeAcc     = nbl::this_example::BDALightTreeNodeAccessor::create(pNodes);
+         const uint32_t                                    allLeafMask = (1u << NBL_LIGHTCUT_TREE_ARITY) - 1u;
+         NBL_HLSL_LOOP
+         for (uint32_t wideIdx = 0u; wideIdx < firstLeaf; ++wideIdx)
          {
-            uint32_t h = W;
-            NBL_HLSL_LOOP
-            for (uint32_t i = 0u; i < 16u; ++i)
-            {
-               if (h == 0u)
-                  break;
-               h = (h - 1u) / 4u;
-               ++depth;
-            }
-         }
+            // the leaf mask sits in the first tap, so the all-leaf early-out skips the child taps and the unpack
+            const uint32_t leafMask = (vk::RawBufferLoad<uint32_t>(pNodes + uint64_t(wideIdx) * uint64_t(nbl::this_example::LightTreeNodeRecordSize) + 12ull, 4u) >> 24u) & 0xFFu;
+            if (leafMask == allLeafMask)
+               continue; // every child is a leaf, already drawn by Pass 1
+            const nbl::hlsl::sampling::LightcutTreeWideNode<float32_t, NBL_LIGHTCUT_TREE_ARITY> node = nbl::hlsl::sampling::lightcutTreeUnpackWideNode<float32_t, NBL_LIGHTCUT_TREE_ARITY>(nodeAcc.loadPacked(wideIdx));
 
-         NBL_UNROLL
-         for (uint32_t slot = 0u; slot < 4u; ++slot)
-         {
-            if (((leafMask >> slot) & 1u) != 0u)
-               continue; // leaf, handled by Pass 1
-            if (!(node.children[slot].power > 0.f))
-               continue; // padding cluster
-            const float32_t3 bMin = node.children[slot].bboxMin;
-            const float32_t3 bMax = node.children[slot].bboxMax;
-
-            const uint32_t childHeap = 4u * W + 1u + slot;
-            const bool     onPath    = onDescentPath(childHeap, descentLeaf);
-            const float    t         = rayAabbEnterT(rayO, rayD, primary.tMin, bestT_c, bMin, bMax);
-            if (t >= 0.0f && t < bestT_c)
+            uint32_t depth = 0u;
             {
-               const float prox  = aabbEdgeProximity(rayO + rayD * t, bMin, bMax);
-               const float thick = onPath ? 0.05f : 0.025f;
-               if (prox < thick)
+               uint32_t h = wideIdx;
+               NBL_HLSL_LOOP
+               for (uint32_t i = 0u; i < 32u; ++i)
                {
-                  bestT_c   = t;
-                  gotEdge_c = true;
-                  edgeCol_c = wireColor(depthColor(depth + 1u, kMaxDepth), prox, onPath);
+                  if (h == 0u)
+                     break;
+                  h = heapParent(h);
+                  ++depth;
                }
+            }
+
+            NBL_UNROLL
+            for (uint32_t slot = 0u; slot < NBL_LIGHTCUT_TREE_ARITY; ++slot)
+            {
+               if (((leafMask >> slot) & 1u) != 0u)
+                  continue; // leaf, handled by Pass 1
+               if (!(node.children[slot].power > 0.f))
+                  continue; // padding cluster
+               const bool onPath = onDescentPath(NBL_LIGHTCUT_TREE_ARITY * wideIdx + 1u + slot, descentLeaf);
+               testWire(rayO, rayD, primary.tMin, node.origin + node.children[slot].center - node.children[slot].halfExtent, node.origin + node.children[slot].center + node.children[slot].halfExtent, onPath, onPath ? 0.05f : 0.025f, depthColor(depth + 1u, kMaxDepth), bestT_c, gotEdge_c, edgeCol_c);
             }
          }
       }
@@ -326,11 +300,8 @@ float aabbEdgeProximity(float32_t3 p, float32_t3 bMin, float32_t3 bMax)
          col = edgeCol_c;
       if (gotEdge_p)
          col = edgeCol_p;
-   }
 
-   // --- correctness border: sum(pdf) over all leaves must be ~1 ---
-   if (haveTree)
-   {
+      // --- correctness border: sum(pdf) over all leaves must be ~1 ---
       const uint32_t2 dim      = uint32_t2(spirv::LaunchSizeKHR.xy);
       const uint32_t2 px       = uint32_t2(launchID.xy);
       const uint32_t  margin   = 8u;

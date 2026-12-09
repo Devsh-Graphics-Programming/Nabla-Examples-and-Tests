@@ -47,8 +47,8 @@ shapes::OBBView<float32_t> makePerturbedView(float32_t3 baseOffset, NBL_REF_ARG(
 
 // Shared create-and-sample loop for any sampler with the standard
 // `create(silhouette, view)` + `generate/forwardPdf/selectedIdx(cache)` shape.
-// XORs all outputs into the returned sink to defeat DCE.
-template<typename SamplerT>
+// XORs all outputs into the returned sink to defeat DCE. WithWeight also sinks forwardWeight, the MIS-path cost.
+template<typename SamplerT, bool WithWeight = false>
 uint32_t runCreateAndSample(uint32_t creations, NBL_REF_ARG(Xoroshiro64Star) rng, float32_t rcpU32, uint32_t invocationID, float32_t3 rndOffset)
 {
    uint32_t sink = 0;
@@ -65,6 +65,8 @@ uint32_t runCreateAndSample(uint32_t creations, NBL_REF_ARG(Xoroshiro64Star) rng
          float32_t3                    dir = sampler.generate(xi, cache);
          float32_t                     pdf = sampler.forwardPdf(xi, cache);
          sink ^= asuint(dir.x) ^ asuint(dir.y) ^ asuint(dir.z) ^ asuint(pdf) ^ sampler.selectedIdx(cache);
+         if (WithWeight)
+            sink ^= asuint(sampler.forwardWeight(xi, cache));
       }
    }
    return sink;
@@ -187,6 +189,8 @@ void main()
       sink ^= runCreateAndSample<SphericalPyramid<false, sampling::SphericalRectangle<float32_t> > >(creations, rng, rcpU32, invocationID, rndOffset);
    else if (benchmarkMode == SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID)
       sink ^= runCreateAndSample<SphericalPyramid<false, sampling::ProjectedSphericalRectangle<float32_t> > >(creations, rng, rcpU32, invocationID, rndOffset);
+   else if (benchmarkMode == SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID)
+      sink ^= runCreateAndSample<SphericalPyramid<false, sampling::ProjectedSphericalRectangle<float32_t, false> >, true>(creations, rng, rcpU32, invocationID, rndOffset);
    else if ((benchmarkMode & SAMPLING_MODE_FLAGS::FLAG_TRIANGLE) != 0u)
       sink ^= runCreateAndSample<TriangleFanSampler<(benchmarkMode & SAMPLING_MODE_FLAGS::FLAG_PROJECTED) != 0u> >(creations, rng, rcpU32, invocationID, rndOffset);
    else if (benchmarkMode == SAMPLING_MODE_FLAGS::PROJECTED_PARALLELOGRAM_SOLID_ANGLE)

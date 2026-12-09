@@ -29,6 +29,7 @@ set(DEPENDS
   app_resources/shaders/packed_alias_test.comp.hlsl
   app_resources/shaders/cumulative_probability_test.comp.hlsl
   app_resources/shaders/stochastic_lightcut_tree_test.comp.hlsl
+  app_resources/shaders/obb_pyramid_bench.comp.hlsl
   app_resources/common/linear.hlsl
   app_resources/common/uniform_hemisphere.hlsl
   app_resources/common/uniform_sphere.hlsl
@@ -64,6 +65,7 @@ target_sources(${EXECUTABLE_NAME} PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/CProjectedSphericalTriangleTester.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/CProjectedSphericalRectangleTester.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/CSphericalRectangleTester.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/CSphericalRectangleGnomonicTester.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/CDiscreteTableTester.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/CAliasTableGPUTester.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/CCumulativeProbabilityGPUTester.h"
@@ -276,6 +278,21 @@ set(JSON "
     \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DBENCH_CREATE_ONLY\"]
   },
   {
+    \"INPUT\": \"app_resources/shaders/obb_pyramid_bench.comp.hlsl\",
+    \"KEY\": \"obb_pyramid_bench_1_1\",
+    \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DBENCH_SAMPLES_PER_CREATE=1\"]
+  },
+  {
+    \"INPUT\": \"app_resources/shaders/obb_pyramid_bench.comp.hlsl\",
+    \"KEY\": \"obb_pyramid_bench_1_16\",
+    \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DBENCH_SAMPLES_PER_CREATE=16\"]
+  },
+  {
+    \"INPUT\": \"app_resources/shaders/obb_pyramid_bench.comp.hlsl\",
+    \"KEY\": \"obb_pyramid_bench_create_only\",
+    \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DBENCH_CREATE_ONLY\"]
+  },
+  {
     \"INPUT\": \"app_resources/shaders/projected_spherical_rectangle_test.comp.hlsl\",
     \"KEY\": \"projected_spherical_rectangle_test\"
   },
@@ -327,8 +344,7 @@ set(JSON "
     \"INPUT\": \"app_resources/shaders/spherical_rectangle_test.comp.hlsl\",
     \"KEY\": \"spherical_rectangle_bench_1_16_r0_extents\",
     \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DBENCH_SAMPLES_PER_CREATE=16\", \"-DBENCH_VARIANT_R0_EXTENTS\"]
-  },
-  {
+  },  {
     \"INPUT\": \"app_resources/shaders/spherical_rectangle_test.comp.hlsl\",
     \"KEY\": \"spherical_rectangle_bench_create_only_shape_observer\",
     \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DBENCH_CREATE_ONLY\"]
@@ -397,8 +413,13 @@ set(JSON "
   },
   {
     \"INPUT\": \"app_resources/shaders/stochastic_lightcut_tree_test.comp.hlsl\",
-    \"KEY\": \"stochastic_lightcut_tree_bench\",
-    \"COMPILE_OPTIONS\": [${BENCH_OPTS}]
+    \"KEY\": \"stochastic_lightcut_tree_bench_4ary\",
+    \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DNBL_LIGHTCUT_TREE_ARITY=4\"]
+  },
+  {
+    \"INPUT\": \"app_resources/shaders/stochastic_lightcut_tree_test.comp.hlsl\",
+    \"KEY\": \"stochastic_lightcut_tree_bench_8ary\",
+    \"COMPILE_OPTIONS\": [${BENCH_OPTS}, \"-DNBL_LIGHTCUT_TREE_ARITY=8\"]
   },
   {
     \"INPUT\": \"app_resources/shaders/cumulative_probability_test.comp.hlsl\",

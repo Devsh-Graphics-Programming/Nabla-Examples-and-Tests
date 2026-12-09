@@ -2,7 +2,6 @@
 #define _NBL_THIS_EXAMPLE_PATHTRACE_PUSH_CONSTANTS_HLSL_INCLUDED_
 
 #include "renderer/shaders/session.hlsl"
-#include <boost/preprocessor/arithmetic/mul.hpp>
 
 
 // no uint16_t to be used because its going to be a push constant
@@ -75,14 +74,19 @@ struct SBeautyPushConstants
 #else
 	S16BitData __16BitData;
 #endif
-	// Deferred NEE request buffer BDA; 0 unless an NBL_NEE_DEFERRED raygen variant + the NEE/resolve
-	// compute pass are bound. Shared by both so the slot addressing agrees.
-	uint64_t pNeeRequests;
-	// re-pushed per horizontal band; raygen launches (W, tileHeight) so
-	// LaunchIdKHR/LaunchSizeKHR are band-local, the pixel coord adds tileOffsetY
-	uint32_t tileOffsetY : 16;
-	uint32_t tileHeight : 16;
+	// the wavefront pool context; 0 for the megakernel
+	uint64_t pWavefrontContext;
+	// the prep stage id, or the init's full-reset flag
+	uint32_t wavefrontStage : 16;
+	uint32_t wavefrontIteration : 16;
+#ifdef __HLSL_VERSION
+	// which path stream E0/E1 this iteration reads
+	uint32_t wavefrontParity() { return uint32_t(wavefrontIteration) & 1u; }
+#endif
 };
+#ifndef __HLSL_VERSION
+static_assert(sizeof(SBeautyPushConstants) <= 128, "past the minimum guaranteed maxPushConstantsSize");
+#endif
 #undef MAX_SPP_PER_DISPATCH_LOG2
 
 struct SDebugPushConstants

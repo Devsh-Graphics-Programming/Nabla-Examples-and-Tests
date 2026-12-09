@@ -5,6 +5,7 @@
 #include "renderer/CRenderer.h"
 #include "renderer/CScene.h"
 #include "renderer/CSession.h"
+#include "renderer/shaders/pt_config.hlsl"
 
 #include "portable-file-dialogs.h"
 #include "ImGuizmo.h"
@@ -189,6 +190,26 @@ namespace nbl::this_example::gui
 				if (m_callbacks.onCameraMoveSpeedChanged)
 					m_callbacks.onCameraMoveSpeedChanged(m_cameraMoveSpeed);
 			}
+
+			ImGui::Separator();
+			if (ImGui::Button("Save Current View") && m_callbacks.onSaveViewRequested)
+				m_callbacks.onSaveViewRequested();
+			for (size_t i = 0; i < m_savedViewCount; ++i)
+			{
+				ImGui::PushID(static_cast<int>(i));
+				char label[32];
+				snprintf(label, sizeof(label), "View %zu", i);
+				if (ImGui::Button(label) && m_callbacks.onSavedViewSelected)
+					m_callbacks.onSavedViewSelected(i);
+				ImGui::SameLine();
+				const bool deleted = ImGui::SmallButton("Delete");
+				ImGui::PopID();
+				if (deleted && m_callbacks.onSavedViewDeleted)
+				{
+					m_callbacks.onSavedViewDeleted(i);
+					break;
+				}
+			}
 		}
 	}
 
@@ -215,24 +236,34 @@ namespace nbl::this_example::gui
 			if (ImGui::IsItemDeactivatedAfterEdit() && m_callbacks.onEmitterDensityChanged)
 				m_callbacks.onEmitterDensityChanged(m_emitterDensity);
 
+			// for single-light A/B: keeps only the selected emitter nearest the debug probe (OBB leaves only)
+			if (ImGui::Checkbox("Only the emitter at the probe", &m_isolateEmitterAtProbe) && m_callbacks.onIsolateEmitterAtProbeChanged)
+			{
+				m_callbacks.onIsolateEmitterAtProbeChanged(m_isolateEmitterAtProbe);
+				if (m_callbacks.onEmitterDensityChanged)
+					m_callbacks.onEmitterDensityChanged(m_emitterDensity);
+			}
+
 			// Runtime A/B between the power-only alias table (O(1)) and the
 			// orientation-aware stochastic light-cut tree (O(log N)). Pushed
 			// in the next frame's push constant,no rebuild.
-			if (ImGui::Checkbox("Use Alias NEE", &m_useAliasNEE) && m_callbacks.onUseAliasNEEChanged)
-				m_callbacks.onUseAliasNEEChanged(m_useAliasNEE);
+			bool useAlias = m_useAliasNEE;
+			if (ImGui::RadioButton("Tree", !useAlias))
+				useAlias = false;
+			ImGui::SameLine();
+			if (ImGui::RadioButton("Alias", useAlias))
+				useAlias = true;
+			if (useAlias != m_useAliasNEE)
+			{
+				m_useAliasNEE = useAlias;
+				if (m_callbacks.onUseAliasNEEChanged)
+					m_callbacks.onUseAliasNEEChanged(m_useAliasNEE);
+			}
 			ImGui::SameLine();
 			ImGui::TextDisabled(m_useAliasNEE ? "(alias table, O(1))" : "(light-tree descent, O(log N))");
 
-			if (ImGui::Combo("NEE architecture", &m_deferredNEE, "Inline megakernel\0Deferred (batched)\0") && m_callbacks.onDeferredNEEChanged)
-				m_callbacks.onDeferredNEEChanged(m_deferredNEE);
-
-			if (m_deferredNEE == 1)
-			{
-				// commit on release: every committed value can grow the request buffer (a waitIdle)
-				ImGui::SliderInt("Batched bands", &m_neeBandCount, 1, 16);
-				if (ImGui::IsItemDeactivatedAfterEdit() && m_callbacks.onNeeBandCountChanged)
-					m_callbacks.onNeeBandCountChanged(m_neeBandCount);
-			}
+			if (ImGui::Combo("Path architecture", &m_architecture, "Megakernel\0Wavefront\0") && m_callbacks.onArchitectureChanged)
+				m_callbacks.onArchitectureChanged(m_architecture);
 
 			// MIS mode: which Beauty pipeline variant (separate shader) to run. NEE-only and BxDF-only
 			// are direct-lighting A/B anchors; Both is the full path tracer. Switching restarts
@@ -249,17 +280,105 @@ namespace nbl::this_example::gui
 			// NEE sampler stats, rolled over 64-frame windows (NBL_NEE_STATS).
 			if (m_neeStats[0] && ImGui::TreeNodeEx("NEE stats", ImGuiTreeNodeFlags_DefaultOpen))
 			{
-				const auto pct = [](uint32_t n, uint32_t d) -> float { return d ? 100.f * float(n) / float(d) : 0.f; };
-				ImGui::Text("NEE attempts:    %u", m_neeStats[0]);
-				ImGui::Text("  OBB below horizon:      %.2f%%", pct(m_neeStats[1], m_neeStats[0]));
-				ImGui::Text("  no silhouette:          %.2f%%", pct(m_neeStats[2], m_neeStats[0]));
-				ImGui::Text("pyramid samples: %u", m_neeStats[3]);
-				ImGui::Text("  missed the silhouette:  %.2f%%", pct(m_neeStats[4], m_neeStats[3]));
-				ImGui::Text("  below the horizon:      %.2f%%", pct(m_neeStats[5], m_neeStats[3]));
-				ImGui::Text("  zero contribution:      %.2f%%", pct(m_neeStats[8], m_neeStats[3]));
-				ImGui::Text("  no usable sample:       %.2f%%", pct(m_neeStats[9], m_neeStats[3]));
-				ImGui::Text("shadow rays:     %u -> reached the light %u (%.1f%%)", m_neeStats[6], m_neeStats[7], pct(m_neeStats[7], m_neeStats[6]));
-				ImGui::Text("usable samples per attempt: %.1f%%", pct(m_neeStats[7], m_neeStats[0]));
+				const auto     pct      = [](uint32_t n, uint32_t d) -> float { return d ? 100.f * float(n) / float(d) : 0.f; };
+				const auto     sub      = [](uint32_t a, uint32_t b) -> uint32_t { return a > b ? a - b : 0u; };
+				const uint32_t attempts = m_neeStats[NeeStatsCalls];
+				const bool     obb      = m_leafSampler == 0;
+				// only the two-ray path counts ray 1, so its counter tells which visibility split applies
+				const bool     twoRay   = m_neeStats[NeeStatsLightHit] != 0u;
+				const uint32_t requests = sub(sub(sub(sub(attempts, m_neeStats[NeeStatsSelectionFail]), m_neeStats[NeeStatsSilhInside]), m_neeStats[NeeStatsSilhDegen]), m_neeStats[NeeStatsNoUsable]);
+				const uint32_t reached  = m_neeStats[NeeStatsConfirmed];
+
+				// red: where an attempt is lost, green: where it pays off; as shares of all attempts they add up to 100%
+				const ImVec4   lost         = ImVec4(1.f, 0.4f, 0.4f, 1.f);
+				const ImVec4   paid         = ImVec4(0.4f, 1.f, 0.4f, 1.f);
+				const uint32_t noContrib    = m_neeStats[NeeStatsHitNoContrib];
+				const uint32_t contributing = sub(reached, noContrib);
+				ImGui::Text("NEE attempts: %u", attempts);
+
+				ImGui::TextUnformatted("Light selection");
+				ImGui::TextColored(lost, "  no light above the horizon:   %6.2f%%", pct(m_neeStats[NeeStatsSelectionFail], attempts));
+				if (m_neeStats[NeeStatsTreeDraws])
+				{
+					ImGui::Text("  tree draws:                   %u", m_neeStats[NeeStatsTreeDraws]);
+					ImGui::Text("    alias handoff at root:      %6.2f%% of tree draws", pct(m_neeStats[NeeStatsTreeStopRoot], m_neeStats[NeeStatsTreeDraws]));
+					ImGui::Text("    alias handoff at level 1:   %6.2f%% of tree draws", pct(m_neeStats[NeeStatsTreeStopLevel1], m_neeStats[NeeStatsTreeDraws]));
+					ImGui::Text("    alias handoff deeper:       %6.2f%% of tree draws", pct(m_neeStats[NeeStatsTreeStopDeeper], m_neeStats[NeeStatsTreeDraws]));
+				}
+
+				if (obb)
+				{
+					ImGui::TextUnformatted("Silhouette");
+					ImGui::TextColored(lost, "  shading point inside the box: %6.2f%%", pct(m_neeStats[NeeStatsSilhInside], attempts));
+					ImGui::TextColored(lost, "  box below the horizon:        %6.2f%%", pct(m_neeStats[NeeStatsSilhDegen], attempts));
+					ImGui::Text("  box cut by the horizon:       %6.2f%% (still sampled)", pct(m_neeStats[NeeStatsSilhCut], attempts));
+				}
+
+				ImGui::TextUnformatted(obb ? "Pyramid" : "Triangle sampler");
+				ImGui::TextColored(lost, "  direction rejected untraced:  %6.2f%%", pct(m_neeStats[NeeStatsNoUsable], attempts));
+				ImGui::Text("    of which below the surface: %6.2f%%", pct(m_neeStats[NeeStatsZeroContrib], attempts));
+				ImGui::Text("  direction draws:              %u", m_neeStats[NeeStatsDirDraws]);
+				if (obb)
+					ImGui::Text("    below the horizon:          %6.2f%% of draws", pct(m_neeStats[NeeStatsDirZeroTarget], m_neeStats[NeeStatsDirDraws]));
+#if NBL_NEE_SILHOUETTE_TEST
+				if (obb)
+					ImGui::Text("    missed the silhouette:      %6.2f%% of draws", pct(m_neeStats[NeeStatsDirDegen], m_neeStats[NeeStatsDirDraws]));
+#endif // NBL_NEE_SILHOUETTE_TEST
+
+				ImGui::TextUnformatted(twoRay ? "Shadow rays (light ray, then scene ray)" : "Shadow ray");
+				if (twoRay)
+				{
+					ImGui::TextColored(lost, "  ray missed the light:         %6.2f%%", pct(sub(requests, m_neeStats[NeeStatsLightHit]), attempts));
+					ImGui::TextColored(lost, "  light occluded:               %6.2f%%", pct(sub(m_neeStats[NeeStatsLightHit], reached), attempts));
+				}
+				else
+				{
+					ImGui::TextColored(lost, "  ray hit nothing:              %6.2f%%", pct(m_neeStats[NeeStatsHitNothing], attempts));
+					ImGui::TextColored(lost, "  ray hit something else:       %6.2f%%", pct(sub(sub(m_neeStats[NeeStatsTraced], m_neeStats[NeeStatsHitNothing]), reached), attempts));
+				}
+				ImGui::Text("  light hits:                   %6.2f%%", pct(reached, attempts));
+				ImGui::TextColored(lost, "    no contribution:            %6.2f%%", pct(noContrib, attempts));
+				ImGui::TextColored(paid, "    contributing ray hits:      %6.2f%%", pct(contributing, attempts));
+
+				ImGui::Separator();
+				ImGui::TextColored(paid, "contributing ray hits: %u of %u attempts (%.2f%%)", contributing, attempts, pct(contributing, attempts));
+				ImGui::TreePop();
+			}
+
+			// variance of one NEE attempt's value (contribution luma, 0 when rejected, missed or occluded), apart from the funnel above
+			if (m_neeStats[0] && ImGui::TreeNodeEx("NEE variance per attempt", ImGuiTreeNodeFlags_DefaultOpen))
+			{
+				const int setup = m_leafSampler | (m_misMode << 4) | (m_architecture << 8) | (int(m_useAliasNEE) << 12);
+				if (setup != m_neeTotalsSetup || ImGui::Button("Reset totals"))
+				{
+					m_neeTotalsSetup = setup;
+					for (double& total : m_neeTotalMoments)
+						total = 0.0;
+					m_neeTotalWindows = 0u;
+					m_neeSkipWindow   = true;
+				}
+				// m: count, sum, sum of squares
+				const auto show = [](const double* m)
+				{
+					const double n    = m[0];
+					const double mean = n > 0.0 ? m[1] / n : 0.0;
+					const double var  = n > 0.0 ? m[2] / n - mean * mean : 0.0;
+					ImGui::Text("  attempts:          %.0f", n);
+					ImGui::Text("  mean:              %.6g", mean);
+					ImGui::Text("  variance:          %.6g", var);
+					ImGui::Text("  relative variance: %.6g", mean > 0.0 ? var / (mean * mean) : 0.0);
+				};
+				ImGui::TextUnformatted("last window");
+				show(m_neeWindowMoments);
+				ImGui::Text("total over %u windows", m_neeTotalWindows);
+				show(m_neeTotalMoments);
+				const ImVec4 warn = ImVec4(1.f, 0.4f, 0.4f, 1.f);
+				if (m_neeStats[NeeStatsBadContrib])
+					ImGui::TextColored(warn, "%u inf, NaN or negative values left out", m_neeStats[NeeStatsBadContrib]);
+				if (m_misMode != 0)
+					ImGui::TextColored(warn, "values carry each sampler's own MIS weight, compare in NEE only");
+				if (m_architecture == 0)
+					ImGui::TextColored(warn, "megakernel values include path throughput, compare in wavefront");
 				ImGui::TreePop();
 			}
 
@@ -270,13 +389,13 @@ namespace nbl::this_example::gui
 				return;
 			}
 
-			// 4-ary tree depth: log_4(numLeavesPadded) = log_2(numLeavesPadded) / 2.
-			const uint32_t depth = (std::bit_width(tree.numLeavesPadded) - 1u) / 2u;
+			// Tree depth: log_Arity(numLeavesPadded) = log_2(numLeavesPadded) / log_2(Arity).
+			const uint32_t depth = (std::bit_width(tree.numLeavesPadded) - 1u) / std::countr_zero(LightTreeArity);
 			const auto& root = tree.nodes.front();
 			const auto extent = root.bbox.getExtent();
 
 			ImGui::Text("Emitters:    %u", tree.numLeavesActual);
-			ImGui::Text("Padded to:   %u (Po4)", tree.numLeavesPadded);
+			ImGui::Text("Padded to:   %u (Po%u)", tree.numLeavesPadded, LightTreeArity);
 			ImGui::Text("Tree nodes:  %zu", tree.nodes.size());
 			ImGui::Text("Depth:       %u", depth);
 			ImGui::Separator();

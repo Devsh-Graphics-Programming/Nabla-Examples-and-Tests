@@ -123,6 +123,13 @@ bool CWindowPresenter::init_impl(CRenderer* renderer)
 			logger.log("Could not choose a Surface Format for the Swapchain!",ILogger::ELL_ERROR);
 			return false;
 		}
+		{
+			const auto availablePresentModes = tmp->getAvailablePresentModesForPhysicalDevice(device->getPhysicalDevice());
+			if (availablePresentModes.hasFlags(ISurface::EPM_IMMEDIATE))
+				swapchainParams.sharedParams.presentMode = ISurface::EPM_IMMEDIATE;
+			else if (availablePresentModes.hasFlags(ISurface::EPM_MAILBOX))
+				swapchainParams.sharedParams.presentMode = ISurface::EPM_MAILBOX;
+		}
 
 		auto scResources = std::make_unique<CDefaultSwapchainFramebuffers>(device,swapchainParams.surfaceFormat.format,Dependencies,IGPURenderpass::LOAD_OP::DONT_CARE);
 		if (!scResources || !scResources->getRenderpass())

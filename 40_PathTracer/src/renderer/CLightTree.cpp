@@ -25,6 +25,8 @@ using aabb_t   = nbl::hlsl::shapes::AABB<3, float>;
 using point_t  = aabb_t::point_t;
 using morton_t = nbl::hlsl::morton::code<false, 10, 3>;
 
+constexpr uint32_t kArity = LightTreeArity;
+
 bool isAABBValid(const aabb_t& a)
 { return a.minVx.x <= a.maxVx.x && a.minVx.y <= a.maxVx.y && a.minVx.z <= a.maxVx.z; }
 
@@ -239,37 +241,88 @@ SEmitterOBB worldSpaceOBB(const nbl::asset::ICPUGeometryCollection* coll, const 
    return encodeEmitterOBB(nbl::asset::COBBGenerator::compute(verts.size(), [&](size_t i) { return verts[i]; }, 1e-7f));
 }
 
-SLightTreeNode mergeNodes(const SLightTreeNode& a, const SLightTreeNode& b, const SLightTreeNode& c, const SLightTreeNode& d)
+// True when the emissive triangles tile the encoded box's surface (a quad, or a box mesh), so a ray's entry into the box
+// is its hit on the light and NEE can skip the ray query against the light's own geometry.
+bool emitterFillsOBB(const nbl::asset::ICPUGeometryCollection* coll, const nbl::hlsl::float32_t3x4& M, const SEmitterOBB& obb)
 {
-   SLightTreeNode n;
-   n.bbox.minVx = nbl::hlsl::min<point_t>(nbl::hlsl::min<point_t>(a.bbox.minVx, b.bbox.minVx), nbl::hlsl::min<point_t>(c.bbox.minVx, d.bbox.minVx));
-   n.bbox.maxVx = nbl::hlsl::max<point_t>(nbl::hlsl::max<point_t>(a.bbox.maxVx, b.bbox.maxVx), nbl::hlsl::max<point_t>(c.bbox.maxVx, d.bbox.maxVx));
-   n.power      = a.power + b.power + c.power + d.power;
-   n.emitterID  = ~0u;
+   using float3 = nbl::hlsl::float32_t3;
+   const float3 org(obb.row0.w, obb.row1.w, obb.row2.w);
+   const float3 col[3] = { float3(obb.row0.x, obb.row1.x, obb.row2.x), float3(obb.row0.y, obb.row1.y, obb.row2.y), float3(obb.row0.z, obb.row1.z, obb.row2.z) };
+   const float  lenSq[3] = { nbl::hlsl::dot(col[0], col[0]), nbl::hlsl::dot(col[1], col[1]), nbl::hlsl::dot(col[2], col[2]) };
+   const bool   flat     = lenSq[0] == 0.f; // encodeEmitterOBB zeroes a flat box's thin axis
+   if (lenSq[1] == 0.f || lenSq[2] == 0.f)
+      return false;
+
+   const auto  area    = [](const float3& a, const float3& b) { return nbl::hlsl::length(nbl::hlsl::cross(a, b)); };
+   const float boxArea = flat ? area(col[1], col[2]) : 2.f * (area(col[0], col[1]) + area(col[1], col[2]) + area(col[2], col[0]));
+   const float3 planeN = nbl::hlsl::normalize(nbl::hlsl::cross(col[1], col[2]));
+   const float  tol    = 1e-3f; // in box coordinates, 0..1 along each edge
+   const float  planeTol = tol * std::sqrt(std::max(lenSq[1], lenSq[2]));
+
+   float meshArea = 0.f;
+   bool  onFaces  = true;
+   forEachWorldTriangle(coll, M,
+      [&](uint32_t, uint32_t, const point_t& a, const point_t& b, const point_t& c)
+      {
+         meshArea += 0.5f * area(b - a, c - a);
+         const float3 v[3] = { a, b, c };
+         if (flat)
+         {
+            for (const auto& p : v)
+               onFaces = onFaces && std::abs(nbl::hlsl::dot(p - org, planeN)) <= planeTol;
+            return;
+         }
+         // the triangle lies on a face when one box coordinate is 0 for all three vertices, or 1 for all three
+         bool sharedFace = false;
+         for (int k = 0; k < 3; ++k)
+            for (const float side : { 0.f, 1.f })
+            {
+               bool all = true;
+               for (const auto& p : v)
+                  all = all && std::abs(nbl::hlsl::dot(p - org, col[k]) / lenSq[k] - side) <= tol;
+               sharedFace = sharedFace || all;
+            }
+         onFaces = onFaces && sharedFace;
+      });
+   // on the faces and as much area as the surface: the faces are covered, barring overlaps that exactly cancel holes
+   return onFaces && meshArea > 0.f && std::abs(meshArea - boxArea) <= 1e-2f * boxArea;
+}
+
+// Union of the kArity children starting at `first` (padding children have an empty bbox and zero power).
+SLightTreeNode mergeChildren(const SLightTreeNode* first)
+{
+   SLightTreeNode n = first[0];
+   for (uint32_t s = 1u; s < kArity; ++s)
+   {
+      n.bbox.minVx = nbl::hlsl::min<point_t>(n.bbox.minVx, first[s].bbox.minVx);
+      n.bbox.maxVx = nbl::hlsl::max<point_t>(n.bbox.maxVx, first[s].bbox.maxVx);
+      n.power += first[s].power;
+   }
+   n.emitterID = ~0u;
    return n;
 }
 
-uint32_t nextPowerOf4(uint32_t n)
+uint32_t nextPowerOfArity(uint32_t n)
 {
    if (n <= 1)
       return 1;
-   uint32_t p = std::bit_ceil(n);
-   // bit_ceil gives next power of 2; if its bit position is odd, round up to next power of 4.
-   if ((std::countr_zero(p) & 1u) != 0u)
+   const uint32_t log2Arity = std::countr_zero(kArity);
+   uint32_t       p         = std::bit_ceil(n);
+   while ((std::countr_zero(p) % log2Arity) != 0u)
       p <<= 1u;
    return p;
 }
 
 // Alias-index width is a compile-time template on packA<> but the leaf mode is a runtime toggle, so both
 // widths are instantiated and dispatched. Keeps the OBB path's stayProb precision byte-identical.
-uint32_t aliasLog2NForMode(ELightLeafMode mode) { return (mode == ELightLeafMode::PerTriangle) ? NBL_LIGHTTREE_ALIAS_LOG2N_TRI : NBL_LIGHTTREE_ALIAS_LOG2N_OBB; }
+uint32_t aliasLog2NForMode(ELightLeafMode mode) { return (mode == ELightLeafMode::PerTriangle) ? NBL_LIGHTCUT_TREE_ALIAS_LOG2N_TRI : NBL_LIGHTCUT_TREE_ALIAS_LOG2N_OBB; }
 
-void packAliasByMode(ELightLeafMode mode, std::span<const float> prob, std::span<const uint32_t> alias, uint32_t* out)
+void packAliasByMode(ELightLeafMode mode, std::span<const float> prob, std::span<const uint32_t> alias, uint32_t* out, std::span<float> pdf)
 {
    if (mode == ELightLeafMode::PerTriangle)
-      nbl::hlsl::sampling::AliasTableBuilder<float>::packA<NBL_LIGHTTREE_ALIAS_LOG2N_TRI>(prob, alias, out);
+      nbl::hlsl::sampling::AliasTableBuilder<float>::packA<NBL_LIGHTCUT_TREE_ALIAS_LOG2N_TRI>(prob, alias, out, pdf);
    else
-      nbl::hlsl::sampling::AliasTableBuilder<float>::packA<NBL_LIGHTTREE_ALIAS_LOG2N_OBB>(prob, alias, out);
+      nbl::hlsl::sampling::AliasTableBuilder<float>::packA<NBL_LIGHTCUT_TREE_ALIAS_LOG2N_OBB>(prob, alias, out, pdf);
 }
 
 } // namespace
@@ -284,11 +337,11 @@ SLightTree buildLightTreeCPU(std::span<SLightTreeLeaf> leaves, ELightLeafMode mo
    const uint32_t numActual = uint32_t(leaves.size());
    // Overflowing the alias-index width corrupts indices silently, and PerTriangle scenes can exceed 2^22.
    const uint32_t aliasCapacity = 1u << aliasLog2NForMode(mode);
-   assert(numActual <= aliasCapacity && "light tree emitter count exceeds alias-index width; raise NBL_LIGHTTREE_ALIAS_LOG2N_TRI");
+   assert(numActual <= aliasCapacity && "light tree emitter count exceeds alias-index width; raise NBL_LIGHTCUT_TREE_ALIAS_LOG2N_TRI");
    (void)aliasCapacity;
-   // 4-ary heap: pad to power-of-4, total = (4*N - 1)/3, firstLeafIdx = (N - 1)/3.
-   const uint32_t numPadded    = nextPowerOf4(numActual);
-   const uint32_t totalNodes   = (4 * numPadded - 1) / 3;
+   // kArity-ary heap: pad to a power of the arity, total = (Arity*N - 1)/(Arity - 1), firstLeafIdx = (N - 1)/(Arity - 1).
+   const uint32_t numPadded    = nextPowerOfArity(numActual);
+   const uint32_t totalNodes   = (kArity * numPadded - 1) / (kArity - 1);
    const uint32_t firstLeafIdx = totalNodes - numPadded;
 
    tree.nodes.resize(totalNodes);
@@ -346,47 +399,49 @@ SLightTree buildLightTreeCPU(std::span<SLightTreeLeaf> leaves, ELightLeafMode mo
    }
 
    for (int32_t i = int32_t(firstLeafIdx) - 1; i >= 0; --i)
-   {
-      const uint32_t c0 = 4 * uint32_t(i) + 1;
-      tree.nodes[i]     = mergeNodes(tree.nodes[c0 + 0], tree.nodes[c0 + 1], tree.nodes[c0 + 2], tree.nodes[c0 + 3]);
-   }
+      tree.nodes[i] = mergeChildren(&tree.nodes[kArity * uint32_t(i) + 1]);
 
-   // ----- Emit GPU buffers (CWBVH-4 wide-nodes + precise leaf array) ---------------
+   // ----- Emit GPU buffers (CWBVH-N wide-nodes; leaves live in the emitter records) ---------------
    tree.wideNodes.resize(firstLeafIdx);
    tree.quantQuality.assign(numActual, 1.f);
    for (uint32_t W = 0; W < firstLeafIdx; ++W)
    {
       const auto&    parent = tree.nodes[W];
-      const uint32_t c0     = 4 * W + 1;
+      const uint32_t c0     = kArity * W + 1;
       const point_t  origin = parent.bbox.minVx;
       const point_t  ext    = parent.bbox.getExtent();
 
       // Byte layout + quantization + power packing are owned by the library (sampling/stochastic_lightcut_tree).
       namespace pk         = nbl::hlsl::sampling;
-      const uint32_t expS  = pk::lightcutTreePickBiasedExp(std::max({ ext.x, ext.y, ext.z }));
-      const float    scale = pk::lightcutTreeBiasedExpToScale(expS);
+      const nbl::hlsl::uint32_t3  expS  = pk::lightcutTreePickBiasedExp(nbl::hlsl::float32_t3(ext.x, ext.y, ext.z));
+      const nbl::hlsl::float32_t3 scale = pk::lightcutTreeBiasedExpToScale(expS);
 
-      const float parentPowerSafe = parent.power > 0.f ? parent.power : 1.f; // avoid div by 0 in normalization
-      uint32_t    childLeafMask   = 0u;
-      uint32_t    childPacked[4]  = { 0u, 0u, 0u, 0u };
-      for (uint32_t s = 0; s < 4; ++s)
+      float maxSiblingPower = 0.f;
+      for (uint32_t s = 0; s < kArity; ++s)
+         maxSiblingPower = std::max(maxSiblingPower, tree.nodes[c0 + s].power);
+      const float maxSiblingPowerSafe = maxSiblingPower > 0.f ? maxSiblingPower : 1.f; // avoid div by 0 in normalization
+      uint32_t    childLeafMask       = 0u;
+      // padded to whole uint4 taps, the slots past kArity stay zero
+      uint32_t    childPacked[4u * SLightTreeWideNode::ChildTaps] = {};
+      for (uint32_t s = 0; s < kArity; ++s)
       {
          const uint32_t childHeap = c0 + s;
          const auto&    ch        = tree.nodes[childHeap];
          if (childHeap >= firstLeafIdx)
             childLeafMask |= (1u << s);
-         childPacked[s] = pk::lightcutTreePackChild(ch.bbox.minVx - origin, ch.bbox.maxVx - origin, scale, ch.power, parentPowerSafe);
+         childPacked[s] = pk::lightcutTreePackChild(ch.bbox.minVx - origin, ch.bbox.maxVx - origin, scale, ch.power, maxSiblingPowerSafe);
       }
 
       SLightTreeWideNode& wn = tree.wideNodes[W];
       wn.origin              = origin;
-      wn.powExpMask          = pk::lightcutTreePackPowExpMask(parent.power, expS, childLeafMask);
-      wn.childPacked         = nbl::hlsl::uint32_t4(childPacked[0], childPacked[1], childPacked[2], childPacked[3]);
+      wn.expMask             = pk::lightcutTreePackExpMask(expS, childLeafMask);
+      for (uint32_t q = 0; q < SLightTreeWideNode::ChildTaps; ++q)
+         wn.childPacked[q] = nbl::hlsl::uint32_t4(childPacked[4u * q], childPacked[4u * q + 1u], childPacked[4u * q + 2u], childPacked[4u * q + 3u]);
 
       // Decode the node we just packed (same bytes the GPU reads) instead of re-deriving the quantized
       // nibbles by hand. Only leaf children with a real emitter get a quality value.
-      const pk::LightcutTreeWideNode<float> decoded = pk::lightcutTreeUnpackWideNode<float>(wn);
-      for (uint32_t s = 0; s < 4; ++s)
+      const pk::LightcutTreeWideNode<float, kArity> decoded = pk::lightcutTreeUnpackWideNode<float, kArity>(wn);
+      for (uint32_t s = 0; s < kArity; ++s)
       {
          const uint32_t childHeap = c0 + s;
          const auto&    ch        = tree.nodes[childHeap];
@@ -395,9 +450,9 @@ SLightTree buildLightTreeCPU(std::span<SLightTreeLeaf> leaves, ELightLeafMode mo
             const auto&   dch               = decoded.children[s];
             const point_t pExt              = ch.bbox.getExtent();
             const float   eps               = 1e-6f;
-            const float   rx                = (dch.bboxMax.x - dch.bboxMin.x) / std::max(pExt.x, eps);
-            const float   ry                = (dch.bboxMax.y - dch.bboxMin.y) / std::max(pExt.y, eps);
-            const float   rz                = (dch.bboxMax.z - dch.bboxMin.z) / std::max(pExt.z, eps);
+            const float   rx                = 2.f * dch.halfExtent.x / std::max(pExt.x, eps);
+            const float   ry                = 2.f * dch.halfExtent.y / std::max(pExt.y, eps);
+            const float   rz                = 2.f * dch.halfExtent.z / std::max(pExt.z, eps);
             tree.quantQuality[ch.emitterID] = std::max({ rx, ry, rz });
          }
       }
@@ -414,85 +469,57 @@ SLightTree buildLightTreeCPU(std::span<SLightTreeLeaf> leaves, ELightLeafMode mo
       const uint32_t        tableSize = nbl::hlsl::sampling::AliasTableBuilder<float>::build(std::span<const float>(weights.data(), weights.size()), prob, alias, pdfs);
       tree.aliasTableSize             = tableSize;
       tree.aliasEntries.resize(tableSize);
-      // Log2N = NBL_LIGHTTREE_ALIAS_LOG2N (single source of truth in light_tree.hlsl): supports up to
-      // 2^Log2N emitters, the rest of the word is stayProb precision. Must match the GPU AliasSampler.
-      packAliasByMode(mode, std::span<const float>(prob.data(), prob.size()), std::span<const uint32_t>(alias.data(), alias.size()), tree.aliasEntries.data());
+      // NBL_LIGHTCUT_TREE_ALIAS_LOG2N (pt_config.hlsl) caps emitters at 2^Log2N, must match the GPU AliasSampler
+      packAliasByMode(mode, std::span<const float>(prob.data(), prob.size()), std::span<const uint32_t>(alias.data(), alias.size()), tree.aliasEntries.data(), std::span<float>(pdfs.data(), pdfs.size()));
       tree.aliasPdf.resize(tableSize);
       for (uint32_t i = 0; i < tableSize; ++i)
          tree.aliasPdf[i] = pdfs[i];
    }
 
-   // Per-internal-node alias tables for the descent's early-stop path. Padding leaves have power 0 and
-   // never get picked; an all-padding subtree produces an empty table (offset[W] == offset[W+1]) and the
-   // runtime bails to ~0u.
+   // Per-internal-node alias tables for the descent's early-stop path, laid out as BDASubtreeAliasAccessor expects: one row
+   // of numPadded entries per internal depth, the depth-d nodes' tables side by side in heap order. Padding leaves have
+   // power 0 and never get picked; an all-padding subtree keeps zeroed entries, whose zero pdf the runtime treats as no pick.
+   // Only the early stop reads them, and at millions of triangle leaves they run to hundreds of MB.
+   if (NBL_LIGHTCUT_TREE_STOP_MAX_RATIO_ENABLED && firstLeafIdx > 0u)
    {
-      const uint32_t numInternalNodes = firstLeafIdx;
-      tree.subtreeAliasOffsets.resize(numInternalNodes + 1);
-      tree.subtreeLeafBases.resize(numInternalNodes);
+      uint32_t internalDepths = 0u;
+      for (uint32_t n = 1u; n < numPadded; n *= kArity)
+         ++internalDepths;
+      tree.subtreeAliasEntries.assign(size_t(internalDepths) * numPadded, SSubtreeAliasEntry {});
 
-      auto subtreeLeafRange = [&](uint32_t W) -> std::pair<uint32_t, uint32_t>
+      uint32_t nodesAtDepth = 1u;
+      for (uint32_t depth = 0u; depth < internalDepths; ++depth, nodesAtDepth *= kArity)
       {
-         uint32_t left = W, right = W;
-         while (left < firstLeafIdx)
-            left = 4u * left + 1u;
-         while (right < firstLeafIdx)
-            right = 4u * right + 4u;
-         return { left - firstLeafIdx, right - firstLeafIdx };
-      };
-
-      // Build into per-W scratch first; concat into flat buffers after offsets are known. Peak
-      // memory ~= 2x final size; acceptable on CPU for our scene sizes.
-      nbl::core::vector<nbl::core::vector<uint32_t>> perWEntries(numInternalNodes);
-      nbl::core::vector<nbl::core::vector<float>>    perWPdfs(numInternalNodes);
-
-      uint32_t totalEntries = 0;
-      for (uint32_t W = 0; W < numInternalNodes; ++W)
-      {
-         const auto     range        = subtreeLeafRange(W);
-         const uint32_t leafBase     = range.first;
-         const uint32_t leafCount    = range.second - range.first + 1u;
-         tree.subtreeLeafBases[W]    = leafBase;
-         tree.subtreeAliasOffsets[W] = totalEntries;
-
-         // power = luma * surfaceArea, the same metric as the global table.
-         std::vector<float> weights(leafCount);
-         float              wSum = 0.f;
-         for (uint32_t k = 0; k < leafCount; ++k)
+         const uint32_t tableSize = numPadded / nodesAtDepth;
+         for (uint32_t i = 0u; i < nodesAtDepth; ++i)
          {
-            const auto& leafNode = tree.nodes[firstLeafIdx + leafBase + k];
-            const float w        = (leafNode.emitterID == ~0u) ? 0.f : leafNode.power;
-            weights[k]           = w;
-            wSum += w;
-         }
+            const uint32_t leafBase = i * tableSize;
+            // power = luma * surfaceArea, the same metric as the global table
+            std::vector<float> weights(tableSize);
+            float              wSum = 0.f;
+            for (uint32_t k = 0u; k < tableSize; ++k)
+            {
+               const auto& leafNode = tree.nodes[firstLeafIdx + leafBase + k];
+               weights[k]           = (leafNode.emitterID == ~0u) ? 0.f : leafNode.power;
+               wSum += weights[k];
+            }
+            if (wSum <= 0.f)
+               continue;
 
-         if (wSum <= 0.f)
-            continue; // all-padding subtree; leave entries/pdfs empty for this W.
+            std::vector<float>    prob;
+            std::vector<uint32_t> alias;
+            std::vector<float>    pdfs;
+            const uint32_t        built = nbl::hlsl::sampling::AliasTableBuilder<float>::build(std::span<const float>(weights.data(), weights.size()), prob, alias, pdfs);
+            assert(built == tableSize);
+            std::vector<uint32_t> words(built);
+            packAliasByMode(mode, std::span<const float>(prob.data(), prob.size()), std::span<const uint32_t>(alias.data(), alias.size()), words.data(), std::span<float>(pdfs.data(), pdfs.size()));
 
-         std::vector<float>    prob;
-         std::vector<uint32_t> alias;
-         std::vector<float>    pdfs;
-         const uint32_t        tableSize = nbl::hlsl::sampling::AliasTableBuilder<float>::build(std::span<const float>(weights.data(), weights.size()), prob, alias, pdfs);
-
-         perWEntries[W].resize(tableSize);
-         packAliasByMode(mode, std::span<const float>(prob.data(), prob.size()), std::span<const uint32_t>(alias.data(), alias.size()), perWEntries[W].data());
-         perWPdfs[W].resize(tableSize);
-         for (uint32_t k = 0; k < tableSize; ++k)
-            perWPdfs[W][k] = pdfs[k];
-
-         totalEntries += tableSize;
-      }
-      tree.subtreeAliasOffsets[numInternalNodes] = totalEntries;
-
-      tree.subtreeAliasEntries.resize(totalEntries);
-      tree.subtreeAliasPdfs.resize(totalEntries);
-      for (uint32_t W = 0; W < numInternalNodes; ++W)
-      {
-         const uint32_t off = tree.subtreeAliasOffsets[W];
-         const uint32_t cnt = tree.subtreeAliasOffsets[W + 1] - off;
-         for (uint32_t k = 0; k < cnt; ++k)
-         {
-            tree.subtreeAliasEntries[off + k] = perWEntries[W][k];
-            tree.subtreeAliasPdfs[off + k]    = perWPdfs[W][k];
+            SSubtreeAliasEntry* const row = tree.subtreeAliasEntries.data() + size_t(depth) * numPadded + leafBase;
+            for (uint32_t k = 0u; k < built; ++k)
+            {
+               assert(alias[k] < built);
+               row[k] = { words[k], pdfs[k], pdfs[alias[k]], 0u };
+            }
          }
       }
    }
@@ -500,6 +527,102 @@ SLightTree buildLightTreeCPU(std::span<SLightTreeLeaf> leaves, ELightLeafMode mo
    return tree;
 }
 
+
+nbl::core::smart_refctd_dynamic_array<nbl::asset::ICPUTopLevelAccelerationStructure::PolymorphicInstance> replicateSceneInstances(
+   const nbl::core::smart_refctd_dynamic_array<nbl::asset::ICPUTopLevelAccelerationStructure::PolymorphicInstance>& instances,
+   const blas_cache_t&                                                                                             blasCache,
+   uint32_t                                                                                                        replicas,
+   bool                                                                                                            emittersOnly,
+   float                                                                                                           spread,
+   uint32_t                                                                                                        rngSeed,
+   std::span<const nbl::hlsl::float32_t3>                                                                          sceneEmitterRadiance)
+{
+   using namespace nbl::asset;
+   using instance_t = ICPUTopLevelAccelerationStructure::PolymorphicInstance;
+   if (replicas <= 1u || !instances)
+      return instances;
+
+   nbl::core::unordered_map<const ICPUBottomLevelAccelerationStructure*, const ICPUGeometryCollection*> blasToCollection;
+   blasToCollection.reserve(blasCache.size());
+   for (const auto& [coll, blas] : blasCache)
+      blasToCollection.emplace(blas.get(), coll);
+   const auto worldAABBOf = [&](const ICPUTopLevelAccelerationStructure::StaticInstance& inst) -> aabb_t
+   {
+      const auto it = blasToCollection.find(inst.base.blas.get());
+      return it != blasToCollection.end() ? worldSpaceAABB(it->second, inst.transform) : aabb_t::create();
+   };
+   const auto isEmitter = [&](const ICPUTopLevelAccelerationStructure::StaticInstance& inst)
+   {
+      const uint32_t i = inst.base.instanceCustomIndex;
+      return i < sceneEmitterRadiance.size() && (sceneEmitterRadiance[i].x + sceneEmitterRadiance[i].y + sceneEmitterRadiance[i].z) > 0.f;
+   };
+
+   nbl::core::vector<instance_t> out(instances->begin(), instances->end());
+   if (emittersOnly)
+   {
+      std::mt19937                          rng(rngSeed);
+      std::uniform_real_distribution<float> uni(-1.f, 1.f);
+      for (const auto& poly : *instances)
+      {
+         if (poly.getType() != ITopLevelAccelerationStructure::INSTANCE_TYPE::STATIC)
+            continue;
+         const auto& inst = std::get<ICPUTopLevelAccelerationStructure::StaticInstance>(poly.instance);
+         if (!isEmitter(inst))
+            continue;
+         const aabb_t box = worldAABBOf(inst);
+         if (!isAABBValid(box))
+            continue;
+         const auto  ext    = box.getExtent();
+         const float radius = spread * std::max({ ext.x, ext.y, ext.z });
+         for (uint32_t k = 1u; k < replicas; ++k)
+         {
+            instance_t copy = poly;
+            auto&      t    = std::get<ICPUTopLevelAccelerationStructure::StaticInstance>(copy.instance).transform;
+            for (int r = 0; r < 3; ++r)
+               t[r][3] += radius * uni(rng);
+            out.push_back(std::move(copy));
+         }
+      }
+   }
+   else
+   {
+      aabb_t scene = aabb_t::create();
+      for (const auto& poly : *instances)
+         if (poly.getType() == ITopLevelAccelerationStructure::INSTANCE_TYPE::STATIC)
+         {
+            const aabb_t box = worldAABBOf(std::get<ICPUTopLevelAccelerationStructure::StaticInstance>(poly.instance));
+            if (isAABBValid(box))
+            {
+               scene.addPoint(box.minVx);
+               scene.addPoint(box.maxVx);
+            }
+         }
+      if (!isAABBValid(scene))
+         return instances;
+      // a 10% gap keeps neighbouring copies from touching
+      const auto     ext  = scene.getExtent();
+      const uint32_t cols = uint32_t(std::ceil(std::sqrt(float(replicas))));
+      for (uint32_t k = 1u; k < replicas; ++k)
+      {
+         const float dx = 1.1f * ext.x * float(k % cols);
+         const float dz = 1.1f * ext.z * float(k / cols);
+         for (const auto& poly : *instances)
+         {
+            if (poly.getType() != ITopLevelAccelerationStructure::INSTANCE_TYPE::STATIC)
+               continue;
+            instance_t copy = poly;
+            auto&      t    = std::get<ICPUTopLevelAccelerationStructure::StaticInstance>(copy.instance).transform;
+            t[0][3] += dx;
+            t[2][3] += dz;
+            out.push_back(std::move(copy));
+         }
+      }
+   }
+
+   auto retval = nbl::core::make_refctd_dynamic_array<nbl::core::smart_refctd_dynamic_array<instance_t>>(out.size());
+   std::move(out.begin(), out.end(), retval->begin());
+   return retval;
+}
 
 nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<nbl::asset::ICPUTopLevelAccelerationStructure::PolymorphicInstance> instances,
    const blas_cache_t&                                                                                                                             blasCache,
@@ -509,10 +632,14 @@ nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<n
    ELightLeafMode                                                                                                                                  mode,
    SEmitterSelectionDiagnostics*                                                                                                                   diagnostics,
    nbl::core::vector<SEmitterInstanceRef>*                                                                                                         outEmitterInstanceRefs,
-   nbl::core::vector<SEmitterOBB>*                                                                                                                 outEmitterOBBs)
+   nbl::core::vector<SEmitterOBB>*                                                                                                                 outEmitterOBBs,
+   std::span<const nbl::hlsl::float32_t3>                                                                                                          sceneEmitterRadiance,
+   const nbl::hlsl::float32_t3*                                                                                                                    isolateNearPoint)
 {
    using namespace nbl::asset;
    const bool perTriangle = (mode == ELightLeafMode::PerTriangle);
+   // Scene-file area emitters, indexed by the ICPUScene instance index still in instanceCustomIndex on entry.
+   constexpr bool fromScene = !NBL_RANDOM_EMITTER_SELECTION;
 
    nbl::core::unordered_map<const ICPUBottomLevelAccelerationStructure*, const ICPUGeometryCollection*> blasToCollection;
    blasToCollection.reserve(blasCache.size());
@@ -531,6 +658,7 @@ nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<n
       const nbl::asset::ICPUGeometryCollection* coll;      // for PerTriangle leaf explosion
       nbl::hlsl::float32_t3x4                   transform; // instance world transform
       nbl::asset::ICPUBottomLevelAccelerationStructure* blas; // emitter geometry, for the per-geometry ray-1 TLAS
+      nbl::hlsl::float32_t3                     sceneRadiance;
    };
    nbl::core::vector<SEligible> eligible;
    eligible.reserve(instances.size());
@@ -544,7 +672,7 @@ nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<n
       }
       auto& staticInst = std::get<ICPUTopLevelAccelerationStructure::StaticInstance>(polyInst.instance);
 
-      if (i == 0)
+      if (i == 0 && !fromScene)
          continue;
 
       const auto it = blasToCollection.find(staticInst.base.blas.get());
@@ -559,18 +687,26 @@ nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<n
          ++diag.skippedEmptyAABB;
          continue;
       }
-      eligible.push_back({ i, world, it->second, staticInst.transform, staticInst.base.blas.get() });
+      nbl::hlsl::float32_t3 sceneRadiance = nbl::hlsl::float32_t3(0.f, 0.f, 0.f);
+      if (fromScene && staticInst.base.instanceCustomIndex < sceneEmitterRadiance.size())
+         sceneRadiance = sceneEmitterRadiance[staticInst.base.instanceCustomIndex];
+      eligible.push_back({ i, world, it->second, staticInst.transform, staticInst.base.blas.get(), sceneRadiance });
    }
    diag.eligible = uint32_t(eligible.size());
 
    std::mt19937                          rng(rngSeed);
    std::uniform_real_distribution<float> uni(0.f, 1.f);
 
-   auto randomRadiance = [&]() -> nbl::hlsl::float32_t3
+   uint32_t hueIndex       = 0u;
+   auto     randomRadiance = [&]() -> nbl::hlsl::float32_t3
    {
-      const float lo    = -5.0f;
-      const float hi    = 4.0f;
-      const float hue   = uni(rng);
+      // 2 stops above the random-mesh range: the scene's lamps are a far smaller emitting area.
+      const float lo       = fromScene ? 3.0f : -5.0f;
+      const float hi       = fromScene ? 7.0f : 4.0f;
+      const float rngHue   = uni(rng);
+      // golden-ratio steps spread consecutive emitters' hues evenly around the wheel
+      const float goldHue  = std::fmod(float(hueIndex++) * 0.6180339887f, 1.f);
+      const float hue      = fromScene ? goldHue : rngHue;
       const float value = std::exp2(lo + (hi - lo) * uni(rng));
       const float h6    = hue * 6.f;
       const float x     = value * (1.f - std::abs(std::fmod(h6, 2.f) - 1.f));
@@ -628,15 +764,16 @@ nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<n
          leaf.power                         = luma(radiance) * surfaceArea;
          leaf.emitterID                     = emitterID;
          leaves.push_back(leaf);
+         const SEmitterOBB obb = worldSpaceOBB(e.coll, e.transform);
          if (outEmitterInstanceRefs)
          {
             assert(outEmitterInstanceRefs->size() == emitterID);
-            outEmitterInstanceRefs->push_back({ e.transform, nbl::core::smart_refctd_ptr<nbl::asset::ICPUBottomLevelAccelerationStructure>(e.blas) });
+            outEmitterInstanceRefs->push_back({ e.transform, nbl::core::smart_refctd_ptr<nbl::asset::ICPUBottomLevelAccelerationStructure>(e.blas), emitterFillsOBB(e.coll, e.transform, obb) });
          }
          if (outEmitterOBBs)
          {
             assert(outEmitterOBBs->size() == emitterID);
-            outEmitterOBBs->push_back(worldSpaceOBB(e.coll, e.transform));
+            outEmitterOBBs->push_back(obb);
          }
          return;
       }
@@ -664,18 +801,56 @@ nbl::core::vector<SLightTreeLeaf> selectRandInstancesAsEmitterLeaves(std::span<n
    };
    for (const auto& e : eligible)
    {
+#if NBL_RANDOM_EMITTER_SELECTION
       if (uni(rng) >= emitterDensity)
          continue;
+#else // NBL_RANDOM_EMITTER_SELECTION
+      if (!(luma(e.sceneRadiance) > 0.f))
+         continue;
+#endif // NBL_RANDOM_EMITTER_SELECTION
       ++diag.pickedByRng;
       emitInstance(e);
    }
 
    // Guarantee at least one emitter so small scenes don't render to a dead tree.
-   if (leaves.empty() && !eligible.empty() && emitterDensity > 0.f)
+   if (!fromScene && leaves.empty() && !eligible.empty() && emitterDensity > 0.f)
    {
       std::uniform_int_distribution<size_t> pickOne(0, eligible.size() - 1);
       emitInstance(eligible[pickOne(rng)]);
       ++diag.forcedPick;
+   }
+
+   // filtered after the full pick so the kept emitter's random radiance matches the unisolated scene
+   if (isolateNearPoint && !perTriangle && !leaves.empty())
+   {
+      const auto p      = *isolateNearPoint;
+      const auto distSq = [&p](const aabb_t& box)
+      {
+         const float dx = std::max({ box.minVx.x - p.x, 0.f, p.x - box.maxVx.x });
+         const float dy = std::max({ box.minVx.y - p.y, 0.f, p.y - box.maxVx.y });
+         const float dz = std::max({ box.minVx.z - p.z, 0.f, p.z - box.maxVx.z });
+         return dx * dx + dy * dy + dz * dz;
+      };
+      uint32_t keep = 0u;
+      for (uint32_t l = 1u; l < uint32_t(leaves.size()); ++l)
+         if (distSq(leaves[l].worldAABB) < distSq(leaves[keep].worldAABB))
+            keep = l;
+      SLightTreeLeaf kept = leaves[keep];
+      kept.emitterID      = 0u;
+      leaves.assign(1u, kept);
+      for (auto& id : instanceToEmitterID)
+         id = (id == keep) ? 0u : NonEmitterCustomIndex;
+      if (outEmitterInstanceRefs)
+      {
+         auto ref = std::move((*outEmitterInstanceRefs)[keep]);
+         outEmitterInstanceRefs->clear();
+         outEmitterInstanceRefs->push_back(std::move(ref));
+      }
+      if (outEmitterOBBs)
+      {
+         const SEmitterOBB obb = (*outEmitterOBBs)[keep];
+         outEmitterOBBs->assign(1u, obb);
+      }
    }
 
    // Inflated AABBs (collection includes non-emitting geometry) show up as a large p95/median spread.
@@ -804,16 +979,17 @@ void computePerEmitterBackwardPdfCPU(const SLightTree& tree, const nbl::hlsl::fl
       uint32_t heap = leafHeap;
       for (uint32_t step = 0u; step < 32u && heap != 0u; ++step)
       {
-         const uint32_t parent   = (heap - 1u) / 4u;
-         const uint32_t selfSlot = (heap - 1u) - 4u * parent;
+         const uint32_t parent   = (heap - 1u) / kArity;
+         const uint32_t selfSlot = (heap - 1u) - kArity * parent;
 
-         float w[4] = { 0.f, 0.f, 0.f, 0.f };
-         for (uint32_t s = 0u; s < 4u; ++s)
+         float w[kArity] = {};
+         float wSum      = 0.f;
+         for (uint32_t s = 0u; s < kArity; ++s)
          {
-            const uint32_t childHeap = 4u * parent + 1u + s;
+            const uint32_t childHeap = kArity * parent + 1u + s;
             w[s]                     = lightcutTreeChildWeightCPU(tree.nodes[childHeap], probePoint, probeNormal);
+            wSum += w[s];
          }
-         const float wSum = w[0] + w[1] + w[2] + w[3];
          if (!(wSum > 0.f))
          {
             pdf = 0.f;
@@ -836,31 +1012,35 @@ uint32_t computeDeterministicDescentLeafCPU(const SLightTree& tree, const nbl::h
    float    xi = u;
    for (uint32_t step = 0u; step < 32u; ++step)
    {
-      float w[4] = { 0.f, 0.f, 0.f, 0.f };
-      for (uint32_t s = 0u; s < 4u; ++s)
+      float w[kArity] = {};
+      float wSum      = 0.f;
+      for (uint32_t s = 0u; s < kArity; ++s)
       {
-         const uint32_t childHeap = 4u * W + 1u + s;
+         const uint32_t childHeap = kArity * W + 1u + s;
          w[s]                     = lightcutTreeChildWeightCPU(tree.nodes[childHeap], probePoint, probeNormal);
+         wSum += w[s];
       }
-      const float wSum = w[0] + w[1] + w[2] + w[3];
       if (!(wSum > 0.f))
          return ~0u;
 
-      // Matches the shader's branchless CDF selection.
-      float    t    = xi * wSum;
-      uint32_t slot = 3u;
-      for (uint32_t s = 0u; s < 3u; ++s)
-      {
-         if (t < w[s])
-         {
-            slot = s;
-            break;
-         }
-         t -= w[s];
-      }
-      xi = (w[slot] > 0.f) ? (t / w[slot]) : 0.f;
+      // Matches the shader's CDF pick: slot = number of prefix sums <= t, clamped to the last child with w > 0.
+      float c[kArity];
+      c[0] = w[0];
+      for (uint32_t s = 1u; s < kArity; ++s)
+         c[s] = c[s - 1u] + w[s];
+      const float t       = xi * wSum;
+      uint32_t    slot    = 0u;
+      uint32_t    lastPos = 0u;
+      for (uint32_t s = 0u; s < kArity - 1u; ++s)
+         slot += (t >= c[s]) ? 1u : 0u;
+      for (uint32_t s = 0u; s < kArity; ++s)
+         if (w[s] > 0.f)
+            lastPos = s;
+      slot = std::min(slot, lastPos);
+      const float cPrev = (slot > 0u) ? c[slot - 1u] : 0.f;
+      xi = (w[slot] > 0.f) ? std::clamp((t - cPrev) / w[slot], 0.f, 1.f) : 0.f;
 
-      const uint32_t childHeap = 4u * W + 1u + slot;
+      const uint32_t childHeap = kArity * W + 1u + slot;
       if (childHeap >= tree.firstLeafIndex) // leaves occupy [firstLeafIndex, ...)
          return childHeap;
       W = childHeap;
@@ -887,15 +1067,18 @@ void computeNodePdfsCPU(const SLightTree& tree, const nbl::hlsl::float32_t3& pro
       if (!(parentPdf > 0.f))
          continue; // unreachable subtree: leave descendants at 0
 
-      float w[4] = { 0.f, 0.f, 0.f, 0.f };
-      for (uint32_t s = 0u; s < 4u; ++s)
-         w[s] = lightcutTreeChildWeightCPU(tree.nodes[4u * W + 1u + s], probePoint, probeNormal);
-      const float wSum = w[0] + w[1] + w[2] + w[3];
+      float w[kArity] = {};
+      float wSum      = 0.f;
+      for (uint32_t s = 0u; s < kArity; ++s)
+      {
+         w[s] = lightcutTreeChildWeightCPU(tree.nodes[kArity * W + 1u + s], probePoint, probeNormal);
+         wSum += w[s];
+      }
       if (!(wSum > 0.f))
          continue;
 
-      for (uint32_t s = 0u; s < 4u; ++s)
-         out[4u * W + 1u + s] = parentPdf * w[s] / wSum;
+      for (uint32_t s = 0u; s < kArity; ++s)
+         out[kArity * W + 1u + s] = parentPdf * w[s] / wSum;
    }
 }
 

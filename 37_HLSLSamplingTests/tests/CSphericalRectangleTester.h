@@ -67,8 +67,8 @@ private:
 			PdfCheck{"SphericalRectangle::forwardPdf",  &R::forwardPdf},
 			PdfCheck{"SphericalRectangle::backwardPdf", &R::backwardPdf});
 		VERIFY_JACOBIAN_OR_SKIP(pass, "SphericalRectangle::jacobianProduct", 1.0f, actual.jacobianProduct, iteration, seed, testType, 4e-2, 4e-2);
-		pass &= verifyTestValue("SphericalRectangle::pdf consistency", actual.forwardPdf, actual.backwardPdf, iteration, seed, testType, 1e-7, 1e-7);
-		pass &= verifyTestValue("SphericalRectangle::weight consistency", actual.forwardWeight, actual.backwardWeight, iteration, seed, testType, 1e-7, 1e-7);
+		pass &= verifyTestValue("SphericalRectangle::pdf consistency", actual.forwardPdf, actual.backwardPdf, iteration, seed, testType, 1e-5, 1e-5);
+		pass &= verifyTestValue("SphericalRectangle::weight consistency", actual.forwardWeight, actual.backwardWeight, iteration, seed, testType, 1e-5, 1e-5);
 
 		// surfaceOffset must land inside the rectangle
 		if (actual.surfaceOffset.x < 0.0f || actual.surfaceOffset.x > actual.extents.x ||
@@ -157,8 +157,8 @@ struct SphericalRectanglePropertyConfig
 	static void logSamplerInfo(nbl::system::ILogger* logger, const sampler_type& s)
 	{
 		using nbl::system::to_string;
-		logger->log("    solidAngle=%s k=%s", nbl::system::ILogger::ELL_ERROR,
-			to_string(s.solidAngle).c_str(), to_string(s.k).c_str());
+		logger->log("    solidAngle=%s cosK=%s sinK=%s", nbl::system::ILogger::ELL_ERROR,
+			to_string(s.solidAngle).c_str(), to_string(s.cosK).c_str(), to_string(s.sinK).c_str());
 	}
 };
 

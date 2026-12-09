@@ -318,7 +318,7 @@ bool CSession::reset(const SSensorDynamics& newVal, video::SIntendedSubmitInfo& 
 		auto* const utils = renderer->getCreationParams().utilities.get();
 		core::vector<hlsl::uint32_t2> data(params.extent.width*params.extent.height*params.arrayLayers);
 		{
-			core::RandomSampler rng(0xbadc0ffeu);
+			core::RandomSampler rng(renderer->getScrambleSeed());
 			for (auto& el : data)
 				el = {rng.nextSample(),rng.nextSample()};
 		}

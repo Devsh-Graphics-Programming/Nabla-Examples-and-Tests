@@ -26,8 +26,8 @@ struct RayVisOutput
 {
     RayVisOutput output;
     output.color = float32_t4(0.0, 0.0, 0.0, 0.0);
-    output.depth = 0.0;       // Far plane in reversed-Z (near=0, far=1)
-    float32_t maxDepth = 0.0; // Track closest depth (minimum in reversed-Z)
+    output.depth = 1.0;       // Far plane (near=0, far=1)
+    float32_t minDepth = 1.0; // Track closest depth
     float32_t aaWidth = length(float32_t2(ddx(vx.uv.x), ddy(vx.uv.y)));
 
     // Convert to NDC space with aspect ratio correction
@@ -44,7 +44,7 @@ struct RayVisOutput
         float32_t4 clipPos = mul(pc.viewProjMatrix, float32_t4(worldVertex, 1.0));
         float32_t3 ndcPosVertex = clipPos.xyz / clipPos.w;
         ndcPosVertex.x *= aspect;
-        if (ndcPosVertex.z < maxDepth)
+        if (ndcPosVertex.z > minDepth)
             continue;
 
         float32_t4 intensity = SphereDrawer::drawDot(ndcPosVertex, 0.03, 0.0, colorLUT[DebugDataBuffer[0].silhouette.clippedVertexIndices[v]]);
@@ -53,7 +53,7 @@ struct RayVisOutput
         if (intensity.a > 0.0)
         {
             VisContext::add(intensity);
-            maxDepth = max(maxDepth, 1.0f - ndcPosVertex.z);
+            minDepth = min(minDepth, ndcPosVertex.z);
         }
     }
 
@@ -90,7 +90,7 @@ struct RayVisOutput
         // Only update depth if arrow was actually drawn
         if (arrow.color.a > 0.0)
         {
-            maxDepth = max(maxDepth, arrow.depth);
+            minDepth = min(minDepth, arrow.depth);
         }
 
         // Modulate arrow color by its alpha (only add where arrow is visible)
@@ -103,8 +103,8 @@ struct RayVisOutput
     output.color = saturate(output.color);
     output.color.a = 1.0;
 
-    // Write the closest depth (minimum in reversed-Z)
-    output.depth = maxDepth;
+    // Write the closest depth
+    output.depth = minDepth;
 
     return output;
 }

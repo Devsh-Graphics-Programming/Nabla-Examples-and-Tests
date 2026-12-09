@@ -39,6 +39,15 @@ class CDiscreteTableTester
       for (const auto& tc : cases)
          pass &= testAliasTable(tc.name, tc.weights);
 
+      m_logger->log("PackedAliasTableA realized probability vs pdf[] tests:", system::ILogger::ELL_INFO);
+      for (const auto& tc : cases)
+      {
+         pass &= testPackedAliasRealized<10u>(tc.name, tc.weights);
+         pass &= testPackedAliasRealized<16u>(tc.name, tc.weights);
+         pass &= testPackedAliasRealized<22u>(tc.name, tc.weights);
+         pass &= testPackedAliasRealized<26u>(tc.name, tc.weights);
+      }
+
       m_logger->log("CumulativeProbability tests:", system::ILogger::ELL_INFO);
       for (const auto& tc : cases)
          pass &= testCumulativeProbability(tc.name, tc.weights);
@@ -86,7 +95,7 @@ class CDiscreteTableTester
          cases.push_back({"Random(1024)", std::move(w)});
       }
 
-      // NPoT cases exercise EYTZINGER padded-leaf territory (P > N).
+      // NPoT cases exercise EYTZINGER padding (P > N).
       cases.push_back({"NonPot(7)", {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f}});
       {
          std::vector<float>                    w(1000);
@@ -217,6 +226,83 @@ class CDiscreteTableTester
       return pass;
    }
 
+   // The probability each light is actually drawn with, given the quantized stay threshold in the packed
+   // word, must match the pdf[] the sampler reports, or the estimator is biased. Checked two ways:
+   //   - analytically from the packed words decoded exactly as the sampler decodes them
+   //   - empirically by driving PackedAliasTableA::generate over a stratified u grid
+   template<uint32_t Log2N>
+   bool testPackedAliasRealized(const char* name, const std::vector<float>& weights) const
+   {
+      const uint32_t N = static_cast<uint32_t>(weights.size());
+      if (N > (1u << Log2N))
+         return true;
+
+      using builder_t = nbl::hlsl::sampling::AliasTableBuilder<float>;
+      using decoder_t = nbl::hlsl::sampling::impl::AliasBitDecoder<Log2N>;
+      using sampler_t = nbl::hlsl::sampling::PackedAliasTableA<float, float, uint32_t, ReadOnlyAccessor<uint32_t>, ReadOnlyAccessor<float>, Log2N>;
+
+      std::vector<float>    probability;
+      std::vector<uint32_t> alias;
+      std::vector<float>    pdf;
+      builder_t::build({weights}, probability, alias, pdf);
+      const std::vector<float> idealPdf = pdf;
+      std::vector<uint32_t>    words(N);
+      builder_t::template packA<Log2N>({probability}, {alias}, words.data(), {pdf});
+
+      std::vector<double> realized(N, 0.0);
+      for (uint32_t b = 0; b < N; b++)
+      {
+         const double stay = double(decoder_t::template getStayProb<float>(words[b]));
+         realized[b] += stay / double(N);
+         realized[decoder_t::getTarget(words[b])] += (1.0 - stay) / double(N);
+      }
+
+      double   worstRel   = 0.0;
+      double   worstDrift = 0.0;
+      uint32_t worstLight = 0u;
+      uint32_t lost       = 0u;
+      for (uint32_t i = 0; i < N; i++)
+      {
+         if (!(idealPdf[i] > 0.0f))
+            continue;
+         if (!(realized[i] > 0.0))
+            lost++;
+         // informational: how far the drawn distribution is from weight/total, a variance cost, not a bias
+         worstDrift = std::max(worstDrift, std::abs(realized[i] - double(idealPdf[i])) / double(idealPdf[i]));
+         const double rel = std::abs(realized[i] - double(pdf[i])) / double(pdf[i]);
+         if (rel > worstRel)
+         {
+            worstRel   = rel;
+            worstLight = i;
+         }
+      }
+
+      constexpr uint32_t kGridLog2 = 20u;
+      constexpr uint32_t kGrid     = 1u << kGridLog2;
+      const sampler_t    sampler   = sampler_t::create(ReadOnlyAccessor<uint32_t>{words.data()}, ReadOnlyAccessor<float>{pdf.data()}, N);
+      std::vector<uint32_t> counts(N, 0u);
+      for (uint32_t k = 0; k < kGrid; k++)
+         counts[sampler.generate((float(k) + 0.5f) / float(kGrid))]++;
+      // stratified grid: every bin segment a light owns is off by at most one grid cell at each end
+      std::vector<uint32_t> donors(N, 0u);
+      for (uint32_t b = 0; b < N; b++)
+         donors[decoder_t::getTarget(words[b])]++;
+      double worstEmpOverTol = 0.0;
+      for (uint32_t i = 0; i < N; i++)
+      {
+         const double tol = double(2u + 2u * donors[i]) / double(kGrid);
+         worstEmpOverTol  = std::max(worstEmpOverTol, std::abs(double(counts[i]) / double(kGrid) - double(pdf[i])) / tol);
+      }
+
+      // pdf[] is fp32, so realized and reported may only differ by float rounding
+      constexpr double kRelTol = 1e-5;
+      const bool       pass    = worstRel <= kRelTol && lost == 0u && worstEmpOverTol <= 1.0;
+      m_logger->log("  [%s] Log2N=%u (%u threshold bits): worst |realized-pdf|/pdf = %.3e at light %u (pdf %.3e), %u lights never drawn, worst empirical error = %.2fx grid tolerance, drift from weight/total = %.3e %s",
+         pass ? system::ILogger::ELL_PERFORMANCE : system::ILogger::ELL_ERROR, name, Log2N, 32u - Log2N, worstRel, worstLight, double(pdf[worstLight]), lost, worstEmpOverTol, worstDrift,
+         pass ? "PASSED" : "FAILED");
+      return pass;
+   }
+
    // Verify CDF table construction: monotonicity, implicit-1.0 invariant, and
    // stored entries in [0, 1]. PDF-from-CDF correctness is covered by the
    // TRACKING sampler test below (same cdf[i] - cdf[i-1] derivation via
@@ -293,9 +379,9 @@ class CDiscreteTableTester
       std::vector<float> cdfStorage(N - 1);
       nbl::hlsl::sampling::computeNormalizedCumulativeHistogram<float>({weights}, cdfStorage.data());
 
-      // Storage for EYTZINGER (2*P entries, level-order implicit binary tree).
+      // Storage for EYTZINGER (P entries, level-order split keys).
       const uint32_t     P = nbl::hlsl::sampling::eytzingerLeafCount(N);
-      std::vector<float> treeStorage(2u * P, 0.0f);
+      std::vector<float> treeStorage(P, 0.0f);
       nbl::hlsl::sampling::buildEytzinger<float>({weights}, treeStorage.data());
 
       bool pass = true;

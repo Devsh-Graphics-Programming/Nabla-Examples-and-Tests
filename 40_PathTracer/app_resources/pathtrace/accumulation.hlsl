@@ -6,7 +6,7 @@
 #include "common.hlsl"
 
 // CascadeAccumulator default-constructs its cascades accessor, so this can't be a member. Raygen
-// sets it from LaunchIdKHR, the deferred resolve pass from its own thread's pixel.
+// sets it from LaunchIdKHR, the wavefront resolve pass from its own thread's pixel.
 static uint16_t3 gAccumulationCoord;
 
 // Every sample feeds BOTH outputs, the fp32 running mean in gBeauty and the fp16 RWMC cascade
@@ -63,5 +63,32 @@ struct CCascades
       gRWMCCascades[coord] = bit_cast<uint32_t2>(data);
    }
 };
+
+// gBeauty holds the fp32 running mean over every sample the pixel accumulated
+inline void accumulateBeautyMean(const uint16_t3 pixel, const float32_t3 frameSum, const uint32_t frameSamples, const float32_t rcpNewSampleCount, const bool hasHistory)
+{
+   float32_t3 mean = float32_t3(0, 0, 0);
+   if (hasHistory)
+      mean = gBeauty[pixel].rgb;
+   mean += (frameSum - mean * float32_t(frameSamples)) * rcpNewSampleCount;
+   gBeauty[pixel] = float32_t4(mean, 1.0);
+}
+
+// the AOVs, weighted by this frame's share of the pixel's samples
+inline void accumulateAovs(const uint16_t3 pixel, const SArbitraryOutputValues aovs, const float16_t transparency, const float16_t newSamplesOverTotal, const bool hasHistory)
+{
+   Accumulator<ImageAccessor_gAlbedo> albedoAcc;
+   albedoAcc.accumulate(pixel.xy, pixel.z, aovs.albedo, newSamplesOverTotal, hasHistory);
+   Accumulator<ImageAccessor_gNormal> normalAcc;
+   normalAcc.accumulate(pixel.xy, pixel.z, correctSNorm10WhenStoringToUnorm(hlsl::normalize(aovs.normal)), newSamplesOverTotal, hasHistory);
+   // TODO: motion
+   // mask (TODO: do a separate pipeline for this with removed transparency calculations)
+   if (gSensor.hideEnvironment)
+   {
+      Accumulator<ImageAccessor_gMask> maskAcc;
+      vector<float16_t, 1>             opacity = float16_t(1) - transparency;
+      maskAcc.accumulate(pixel.xy, pixel.z, opacity, newSamplesOverTotal, hasHistory);
+   }
+}
 
 #endif

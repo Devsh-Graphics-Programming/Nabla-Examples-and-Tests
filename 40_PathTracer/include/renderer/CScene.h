@@ -39,11 +39,11 @@ class CScene : public core::IReferenceCounted, public core::InterfaceUnmovable
 		inline CRenderer* getRenderer() const {return m_construction.renderer.get();}
 
 		//
-		inline video::IGPURayTracingPipeline* getPipeline(const CSession::RenderMode mode, const CSession::MisMode misMode = CSession::MisMode::Both, const bool useAlias = true, const CSession::LightSampler sampler = CSession::LightSampler::OBB, const bool deferredNEE = false) const
+		inline video::IGPURayTracingPipeline* getPipeline(const CSession::RenderMode mode, const CSession::MisMode misMode = CSession::MisMode::Both, const bool useAlias = true, const CSession::LightSampler sampler = CSession::LightSampler::OBB, const bool wavefrontActive = false) const
 		{
 			if (mode == CSession::RenderMode::Beauty)
 			{
-				const auto variant = CSession::beautyVariantFor(misMode, useAlias, sampler, deferredNEE);
+				const auto variant = CSession::beautyVariantFor(misMode, useAlias, sampler, wavefrontActive);
 				if (variant != CSession::BeautyVariant::Count)
 					return m_construction.beautyVariantPipelines[static_cast<uint8_t>(variant)].get();
 			}
@@ -51,11 +51,11 @@ class CScene : public core::IReferenceCounted, public core::InterfaceUnmovable
 		}
 
 		//
-		inline const auto& getSBT(const CSession::RenderMode mode, const CSession::MisMode misMode = CSession::MisMode::Both, const bool useAlias = true, const CSession::LightSampler sampler = CSession::LightSampler::OBB, const bool deferredNEE = false) const
+		inline const auto& getSBT(const CSession::RenderMode mode, const CSession::MisMode misMode = CSession::MisMode::Both, const bool useAlias = true, const CSession::LightSampler sampler = CSession::LightSampler::OBB, const bool wavefrontActive = false) const
 		{
 			if (mode == CSession::RenderMode::Beauty)
 			{
-				const auto variant = CSession::beautyVariantFor(misMode, useAlias, sampler, deferredNEE);
+				const auto variant = CSession::beautyVariantFor(misMode, useAlias, sampler, wavefrontActive);
 				if (variant != CSession::BeautyVariant::Count)
 					return m_construction.beautyVariantSbts[static_cast<uint8_t>(variant)];
 			}
@@ -104,7 +104,7 @@ class CScene : public core::IReferenceCounted, public core::InterfaceUnmovable
 			core::smart_refctd_ptr<video::IGPUTopLevelAccelerationStructure> TLAS;
 			// CPU-built light tree (4-ary over emitter AABBs)
 			SLightTree lightTree;
-			// device-local buffer of LightcutTreePackedWideNode (32 B each); BDA in the scene UBO
+			// device-local buffer of LightcutTreePackedWideNode<Arity> (16 B + 4 B per child); BDA in the scene UBO
 			core::smart_refctd_ptr<video::IGPUBuffer> lightTreeNodes;
 			// device-local buffer of SEmitterGPU, one per emitter in leaf-array order (the descent's leaf
 			// index IS the emitter ID, so this doubles as the tree's leaf array); BDA in the UBO
@@ -124,10 +124,8 @@ class CScene : public core::IReferenceCounted, public core::InterfaceUnmovable
 			// packed words (uint32 each) + per-bin pdf (float each), both sized aliasTableSize.
 			core::smart_refctd_ptr<video::IGPUBuffer> aliasEntries;
 			core::smart_refctd_ptr<video::IGPUBuffer> aliasPdf;
-			// Per-internal-node alias tables for the descent's early-stop. Single buffer holding
-			// 4 sections back-to-back (each entry 4 B): offsets[N+1], leafBases[N], entries[E],
-			// pdfs[E], where N = numInternalNodes (= lightTreeFirstLeafIndex) and E =
-			// subtreeAliasTotalEntries. Section bases are derived in the shader from those two scalars.
+			// Per-internal-node alias tables for the descent's early stop, SSubtreeAliasEntry per (internal depth, padded leaf);
+			// the shader finds a node's table from lightTreeFirstLeafIndex alone.
 			core::smart_refctd_ptr<video::IGPUBuffer> subtreeAlias;
 			// host-coherent 32 B buffer holding SDebugProbe; CPU writes update the next frame's shader read.
 			core::smart_refctd_ptr<video::IGPUBuffer> debugProbe;

@@ -249,6 +249,7 @@ class CSceneLoader : public core::IReferenceCounted, public core::InterfaceUnmov
 			core::smart_refctd_ptr<const asset::ICPUScene> scene = {};
 			//
 			core::vector<SSensor> sensors;
+			core::vector<hlsl::float32_t3> instanceEmitterRadiance;
 			// TODO: for Material Compiler
 			//std::future<bool> compileShadersFuture = {};
 		};

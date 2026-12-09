@@ -89,6 +89,22 @@ class CSimpleDebugRenderer final : public core::IReferenceCounted
 		//
 		static inline core::smart_refctd_ptr<CSimpleDebugRenderer> create(asset::IAssetManager* assMan, video::IGPURenderpass* renderpass, const uint32_t subpassIX)
 		{
+			return createImpl(assMan,renderpass,subpassIX,asset::ECO_GREATER);
+		}
+
+		// depthCompareOp defaults to reversed-Z (depth cleared to 0); pass ECO_LESS for a standard-Z projection.
+		// It comes after the geometries so a `{}` geometry list can never bind to it instead.
+		static inline core::smart_refctd_ptr<CSimpleDebugRenderer> create(asset::IAssetManager* assMan, video::IGPURenderpass* renderpass, const uint32_t subpassIX, const std::span<const video::IGPUPolygonGeometry* const> geometries, const asset::E_COMPARE_OP depthCompareOp = asset::ECO_GREATER)
+		{
+			auto retval = createImpl(assMan,renderpass,subpassIX,depthCompareOp);
+			if (retval)
+				retval->addGeometries(geometries);
+			return retval;
+		}
+
+	private:
+		static inline core::smart_refctd_ptr<CSimpleDebugRenderer> createImpl(asset::IAssetManager* assMan, video::IGPURenderpass* renderpass, const uint32_t subpassIX, const asset::E_COMPARE_OP depthCompareOp)
+		{
 			EXPOSE_NABLA_NAMESPACES;
 
 			if (!renderpass)
@@ -195,7 +211,7 @@ class CSimpleDebugRenderer final : public core::IReferenceCounted
 					primitiveAssembly.primitiveRestartEnable = false;
 					primitiveAssembly.tessPatchVertCount = 3;
 					rasterization.faceCullingMode = EFCM_NONE;
-					rasterization.depthCompareOp = ECO_GREATER;
+					rasterization.depthCompareOp = depthCompareOp;
 					params[i].cached.subpassIx = subpassIX;
 					params[i].renderpass = renderpass;
 				}
@@ -209,14 +225,7 @@ class CSimpleDebugRenderer final : public core::IReferenceCounted
 			return smart_refctd_ptr<CSimpleDebugRenderer>(new CSimpleDebugRenderer(std::move(init)),dont_grab);
 		}
 
-		//
-		static inline core::smart_refctd_ptr<CSimpleDebugRenderer> create(asset::IAssetManager* assMan, video::IGPURenderpass* renderpass, const uint32_t subpassIX, const std::span<const video::IGPUPolygonGeometry* const> geometries)
-		{
-			auto retval = create(assMan,renderpass,subpassIX);
-			if (retval)
-				retval->addGeometries(geometries);
-			return retval;
-		}
+	public:
 
 		//
 		struct SInitParams

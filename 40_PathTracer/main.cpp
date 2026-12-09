@@ -25,6 +25,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <fstream>
 
 
 using namespace nbl;
@@ -49,6 +50,7 @@ struct AppArguments
 {
    bool headless; // set in onAppInitialized() for now
    bool benchmark; // --benchmark: run the Aggregator-driven bench then exit
+   std::string scene; // --scene=<file>: a scene under media/mitsuba/ditt/ instead of render_720p.xml
 };
 
 // Minimal in-place parse for 40-PT-specific CLI flags. Bench-side flags
@@ -62,6 +64,8 @@ static inline AppArguments parsePTArgs(std::span<const std::string> argv)
          out.benchmark = true;
       else if (a == "--headless")
          out.headless = true;
+      else if (a.starts_with("--scene="))
+         out.scene = a.substr(std::string_view("--scene=").size());
    }
    // Bench mode is always headless: no presenter, no UI, no input.
    if (out.benchmark)
@@ -242,7 +246,7 @@ public:
       // TODO: tmp code
       {
          m_api->startCapture();
-         m_currentScenePath = (sharedInputCWD / "mitsuba/ditt/render_720p.xml").string();
+         m_currentScenePath = (sharedInputCWD / "mitsuba/ditt" / (m_args.scene.empty() ? std::string("render_720p.xml") : m_args.scene)).string();
          m_currentScene     = m_renderer->createScene(
             { .load = m_sceneLoader->load({ .relPath = m_currentScenePath, .workingDirectory = localOutputCWD }), .converter = nullptr });
          auto scene_daily_pt = m_currentScene;
@@ -351,6 +355,7 @@ public:
                // Update UI
                if (m_uiManager)
                   m_uiManager->setScene(m_currentScene.get(), m_currentScenePath);
+               loadSavedViews();
 
                // Build a fresh session so the renderer picks up the new scene's DS + light tree.
                // The previous CScene stays alive via the still-active session's smart_refctd_ptr until the swap below.
@@ -442,23 +447,24 @@ public:
                if (newSession)
                   m_pendingSession = std::move(newSession);
             },
+            .onIsolateEmitterAtProbeChanged = [this](bool isolate) { m_renderer->setIsolateEmitterAtProbe(isolate); },
             .onUseAliasNEEChanged =
                [this](bool useAlias)
             {
                if (m_renderer)
+               {
                   m_renderer->setUseAliasNEE(useAlias);
+                  m_restartAccumOnNextFrame = true;
+               }
             },
-            .onDeferredNEEChanged =
-               [this](int deferredMode)
+            .onArchitectureChanged =
+               [this](int architecture)
             {
                if (m_renderer)
-                  m_renderer->setDeferredNEEMode(static_cast<CRenderer::DeferredNEEMode>(deferredMode));
-            },
-            .onNeeBandCountChanged =
-               [this](int bandCount)
-            {
-               if (m_renderer)
-                  m_renderer->setNeeBandCount(uint32_t(bandCount));
+               {
+                  m_renderer->setPathArchitecture(static_cast<CRenderer::PathArchitecture>(architecture));
+                  m_restartAccumOnNextFrame = true;
+               }
             },
             .onMisModeChanged =
                [this](int misMode)
@@ -467,7 +473,7 @@ public:
                {
                   m_renderer->setMisMode(static_cast<CSession::MisMode>(misMode));
                   // The MIS modes converge to DIFFERENT images, so blending across a switch is wrong;
-                  // force one fresh frame to clear accumulation (the alias toggle doesn't need this).
+                  // force one fresh frame to clear accumulation.
                   m_restartAccumOnNextFrame = true;
                }
             },
@@ -514,6 +520,25 @@ public:
                   m_renderer->setProbe({ px, py, pz }, { nx, ny, nz });
                   m_uiManager->getSceneWindow().setProbePdfSum(m_renderer->getProbePdfSum());
                }
+            },
+            .onSaveViewRequested =
+               [this]()
+            {
+               if (!m_camera)
+                  return;
+               // position, a point looked at and the world up hint, the same triple the files held before the camera rework
+               const auto position = m_camera->getGimbal().getPosition();
+               m_savedViews.push_back({ float32_t3(position), float32_t3(position + m_camera->getBasis().forward), float32_t3(m_camera->getFrame().up) });
+               writeSavedViews();
+            },
+            .onSavedViewSelected = [this](size_t viewIndex) { applySavedView(viewIndex); },
+            .onSavedViewDeleted =
+               [this](size_t viewIndex)
+            {
+               if (viewIndex >= m_savedViews.size())
+                  return;
+               m_savedViews.erase(m_savedViews.begin() + viewIndex);
+               writeSavedViews();
             },
             // Session callbacks
             .onRenderModeChanged =
@@ -588,7 +613,10 @@ public:
 
          // Set up UI with the initially loaded scene
          if (m_currentScene)
+         {
             m_uiManager->setScene(m_currentScene.get(), m_currentScenePath);
+            loadSavedViews();
+         }
 
          // Create initial session from first sensor so GUI has something to display
          if (m_currentScene && !m_currentScene->getSensors().empty())
@@ -628,6 +656,22 @@ public:
       return true;
    }
 
+   // The GUI camera as the session's invView. True inverse of an orthonormal-rotation+translation 3x4 affine:
+   // (R^T, -R^T t). nbl::math::linalg::pseudoInverse3x4 leaves the 3x3 part as R rather than R^T (the
+   // double-transpose cancels out), so the path tracer would read a wrong column-2 and produce
+   // orientation-dependent roll. Roll it ourselves.
+   float32_t3x4 cameraInvView()
+   {
+      const float32_t3x4 V = float32_t3x4(m_camera->getGimbal().getViewMatrix());
+      float32_t3x4       invView;
+      for (int i = 0; i < 3; ++i)
+         for (int j = 0; j < 3; ++j)
+            invView[i][j] = V[j][i];
+      for (int i = 0; i < 3; ++i)
+         invView[i][3] = -(invView[i][0] * V[0][3] + invView[i][1] * V[1][3] + invView[i][2] * V[2][3]);
+      return invView;
+   }
+
    void runBenchmarkOnce(CSession* session, const std::string& sceneLabel, size_t sensorIdx)
    {
       if (!session)
@@ -638,8 +682,13 @@ public:
 
       // Per-run artifact dir under ./benchmarks/, used by the FLIP compare
       // script: bench.json + one beauty EXR per row land here together.
-      const std::filesystem::path runDir =
-         std::filesystem::current_path() / "benchmarks" / std::format("{}_s{}_{}", sceneLabel, sensorIdx, nowStamp());
+      // Scene-light runs and a pinned path depth get their own prefix, so the viewer never pairs a run with another setup's reference.
+      const std::string runLabel = (NBL_RANDOM_EMITTER_SELECTION ? sceneLabel : sceneLabel + "_scenelights") + (NBL_BENCH_MAX_PATH_DEPTH ? std::format("_d{}", NBL_BENCH_MAX_PATH_DEPTH) : std::string());
+#if NBL_BENCH_SPP_SWEEP >= 2
+      const std::filesystem::path runDir = std::filesystem::current_path() / "benchmarks" / std::format("{}_s{}_reference", runLabel, sensorIdx);
+#else
+      const std::filesystem::path runDir = std::filesystem::current_path() / "benchmarks" / std::format("{}_s{}_{}", runLabel, sensorIdx, nowStamp());
+#endif // NBL_BENCH_SPP_SWEEP >= 2
       std::error_code ec;
       std::filesystem::create_directories(runDir, ec);
 
@@ -650,10 +699,10 @@ public:
          .appName           = "40_PathTracer",
       });
 
-      constexpr uint64_t targetBudgetMs = 1000; // unused in equal-spp mode (fixedTimedFrames), kept for the time-budget path
+      constexpr uint64_t targetBudgetMs = NBL_BENCH_BUDGET_MS; // unused in equal-spp mode (fixedTimedFrames), kept for the time-budget path
       // Equal-spp comparison: every row runs to the same spp so FLIP isolates per-sample variance, not throughput.
       // Accumulation saturates at MaxSPP (15-bit maxSPP field, PoT for Sobol), so that is the ceiling.
-      constexpr uint64_t targetSamplesPerPixel = nbl::this_example::MaxSPP;
+      constexpr uint64_t targetSamplesPerPixel = 64; //nbl::this_example::MaxSPP;
       const auto         renderSize            = session->getConstructionParams().uniforms.renderSize;
       const uint32_t     depth                 = session->getConstructionParams().type != CSession::sensor_type_e::Env ? 1u : 6u;
       const uint64_t     totalThreads          = uint64_t(renderSize.x) * uint64_t(renderSize.y) * uint64_t(depth);
@@ -667,6 +716,13 @@ public:
          if (auto* const pipeline = scene->getPipeline(mode))
             extractPipelineStats(pipeline, earlyStats);
 
+      const uint16_t savedSppPerDispatch = m_renderer->getMaxSppPerDispatch();
+      const uint32_t savedScrambleSeed   = m_renderer->getScrambleSeed();
+#if NBL_BENCH_SPP_SWEEP || NBL_BENCH_BUDGET_MS < 250
+      // one spp per dispatch, so every sweep count, 1 included, is a whole number of frames, and a short time budget
+      // ends within one spp instead of within a multi-spp dispatch
+      m_renderer->setMaxSppPerDispatch(1u);
+#endif // NBL_BENCH_SPP_SWEEP || NBL_BENCH_BUDGET_MS < 250
       const uint64_t sppPerInvocation = uint64_t(m_renderer->getMaxSppPerDispatch());
 
       WorkloadShape shape      = {};
@@ -686,11 +742,12 @@ public:
       // applies each row's SetupData.useAliasNEE / .misMode to the renderer right before its own
       // warmup/timed frames, so both are correct when its frames execute (regardless of construction
       // order or interleaving by the aggregator). We save/restore the renderer's values around the run.
-      const bool              savedToggle  = m_renderer->getUseAliasNEE();
-      const CSession::MisMode savedMisMode = m_renderer->getMisMode();
+      const bool                        savedToggle       = m_renderer->getUseAliasNEE();
+      const CSession::MisMode           savedMisMode      = m_renderer->getMisMode();
+      const CRenderer::PathArchitecture savedArchitecture = m_renderer->getPathArchitecture();
 
       m_logger->log(
-         "ps/sample is GPU time per samplesPerDispatch (= renderSize.x * renderSize.y * depth * maxSppPerDispatch = %u * %u * %u * %u = %llu samples/frame)",
+         "ms/frame is GPU time per frame (= renderSize.x * renderSize.y * depth * maxSppPerDispatch = %u * %u * %u * %u = %llu samples/frame)",
          ILogger::ELL_INFO,
          uint32_t(renderSize.x),
          uint32_t(renderSize.y),
@@ -709,13 +766,24 @@ public:
          CSession::LightSampler sampler;
          const char*            label;
          bool                   triangle;
+         uint32_t               seedIx; // 0 = the default scramble seed, k > 0 = a reference seed that shares no samples with it
       };
+#if NBL_BENCH_SPP_SWEEP >= 2
+      // mode 2 averages OBB renders under several seeds: its estimator has the lightest tail, so it converges cleanest.
+      // Mode 3 is BxDF-only, which converges slowly, so more seeds, offset to share no scramble with mode 2's.
+      constexpr uint32_t ReferenceSeeds = NBL_BENCH_SPP_SWEEP == 3 ? 32u : uint32_t(NBL_BENCH_REFERENCE_SEEDS);
+      constexpr uint32_t FirstSeed      = NBL_BENCH_SPP_SWEEP == 3 ? 101u : 1u;
+      core::vector<SamplerGroup> groups;
+      for (uint32_t k = FirstSeed; k < FirstSeed + ReferenceSeeds; ++k)
+         groups.push_back({ CSession::LightSampler::OBB, "obb-silhouette", false, k });
+#else
       const SamplerGroup groups[] = {
-         { CSession::LightSampler::OBB, "obb-silhouette", false },
-         { CSession::LightSampler::TriUniform, "tri-uniform", true },
-         { CSession::LightSampler::TriArvo, "tri-arvo", true },
-         { CSession::LightSampler::TriProjected, "tri-projected", true },
+         { CSession::LightSampler::OBB, "obb-silhouette", false, 0u },
+         { CSession::LightSampler::TriUniform, "tri-uniform", true, 0u },
+         { CSession::LightSampler::TriArvo, "tri-arvo", true, 0u },
+         { CSession::LightSampler::TriProjected, "tri-projected", true, 0u },
       };
+#endif // NBL_BENCH_SPP_SWEEP >= 2
 
       // Triangle modes need a rebuild (different leaf set); without a scene path to reload, only the
       // already-built OBB session can be benchmarked.
@@ -727,6 +795,8 @@ public:
             continue;
 
          m_renderer->setLeafSampler(g.sampler);
+         // the session built below fills its scramble keys from this
+         m_renderer->setScrambleSeed(savedScrambleSeed ^ (0x9e3779b9u * g.seedIx));
 
          // OBB is rebuilt too, so every group is on equal footing regardless of which sampler was active.
          core::smart_refctd_ptr<CScene>   groupScene;
@@ -752,12 +822,19 @@ public:
             m_utils->autoSubmit<SIntendedSubmitInfo>({ .queue = getGraphicsQueue() }, [initPtr](SIntendedSubmitInfo& info) -> bool { return initPtr->init(info); });
             if (!groupSession->isInitialized())
                continue;
-            // Rebuilt sessions come up with the SCENE-default path depth; honor the app's GUI-driven
-            // value like the interactive loop does, so bench rows run at the depth the user set.
-            if (m_maxPathDepth != 0u)
+            // Rebuilt sessions come up with the SCENE-default path depth; NBL_BENCH_MAX_PATH_DEPTH pins it, else honor the
+            // app's GUI-driven value like the interactive loop does, so bench rows run at the depth the user set.
+            const uint16_t benchPathDepth = NBL_BENCH_MAX_PATH_DEPTH ? uint16_t(NBL_BENCH_MAX_PATH_DEPTH) : m_maxPathDepth;
+            // From the GUI button the rows render from where the camera is now; headless runs keep the scene's
+            // camera so they stay comparable with references rendered the same way.
+            const bool useGuiCamera = !m_args.headless;
+            if (benchPathDepth != 0u || useGuiCamera)
             {
                SSensorDynamics dyn = groupSession->getActiveResources().currentSensorState;
-               dyn.lastPathDepth   = m_maxPathDepth - 1u;
+               if (benchPathDepth != 0u)
+                  dyn.lastPathDepth = benchPathDepth - 1u;
+               if (useGuiCamera && m_camera)
+                  dyn.invView = cameraInvView();
                groupSession->update(dyn);
             }
          }
@@ -766,7 +843,7 @@ public:
 
          // name = ...//<sampler>/<misLabel>/<techLabel>; group_key is everything up to misLabel, so each
          // (sampler, MIS mode) gets its own converged reference. EXRs mirror the layout for FLIP.
-         auto makeBenchData = [&](const std::string& misLabel, const std::string& techLabel, int useAlias, int misMode)
+         auto makeBenchData = [&](const std::string& misLabel, const std::string& techLabel, int useAlias, int misMode, CRenderer::PathArchitecture architecture, uint32_t fixedFrames = 0u)
          {
             CPathTracerBenchmark::SetupData data = {};
             data.name                            = { "PathTracer", modeStr, sceneLabel + "/sensor" + std::to_string(sensorIdx), g.label, misLabel, techLabel };
@@ -778,6 +855,8 @@ public:
             data.useAliasNEE                     = useAlias;
             data.misMode                         = misMode;
             data.leafSampler                     = samplerArg;
+            data.architecture                    = int(architecture);
+            data.fixedTimedFrames                = fixedFrames;
             //data.fixedTimedFrames   = uint32_t((targetSamplesPerPixel + sppPerInvocation - 1ull) / sppPerInvocation);
             const std::string sampLabel          = g.label;
             data.onAfterTimedFrames              = [this, groupSession, runDir, sampLabel, misLabel, techLabel]()
@@ -787,33 +866,76 @@ public:
             return data;
          };
 
+         // per MIS mode: selection (tree, alias) x architecture, folded into the technique label so all of them share one group and reference
+         using Arch = CRenderer::PathArchitecture;
+         struct ArchRow
+         {
+            Arch        arch;
+            const char* label;
+            bool        neeOnly; // wavefront is Both-only, NEE-only would silently run the megakernel
+         };
+         const ArchRow archRows[] = {
+            { Arch::Wavefront, "wavefront", false },
+            { Arch::Megakernel, "megakernel", true },
+         };
          std::vector<CPathTracerBenchmark> benches;
+#if NBL_BENCH_SPP_SWEEP
+         // tree selection only, NEE-only on the megakernel and Both on the wavefront path as in the 1 s rows
+         struct SweepRow
+         {
+            MisMode     mis;
+            Arch        arch;
+            const char* misLabel;
+            const char* techLabel;
+         };
+         const SweepRow sweepRows[] = {
+            { MisMode::NEEOnly, Arch::Megakernel, "NEEOnly", "nee-tree-megakernel" },
+            { MisMode::Both, Arch::Wavefront, "Both", "nee-tree-wavefront" },
+         };
+   #if NBL_BENCH_SPP_SWEEP == 2
+         benches.reserve(std::size(sweepRows));
+         for (const auto& s : sweepRows)
+            benches.emplace_back(agg, makeBenchData(s.misLabel, std::format("{}-reference-seed{}", s.techLabel, g.seedIx), 0, int(s.mis), s.arch, uint32_t(nbl::this_example::MaxSPP / sppPerInvocation)));
+   #elif NBL_BENCH_SPP_SWEEP == 3
+         benches.emplace_back(agg, makeBenchData("BxDFOnly", std::format("bxdf-reference-seed{}", g.seedIx), -1, int(MisMode::BxDFOnly), Arch::Megakernel, uint32_t(nbl::this_example::MaxSPP / sppPerInvocation)));
+   #else
+         constexpr uint32_t sweepSpp[] = { 1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u, 256u, 512u, 1024u, 2048u, 4096u, 8192u, 16384u };
+         benches.reserve((std::size(sweepRows) + (g.triangle ? 0u : 1u)) * std::size(sweepSpp));
+         for (const auto& s : sweepRows)
+            for (const uint32_t spp : sweepSpp)
+               benches.emplace_back(agg, makeBenchData(s.misLabel, std::format("{}-spp{:04}", s.techLabel, spp), 0, int(s.mis), s.arch, uint32_t(spp / sppPerInvocation)));
+         // BxDF-only has no light sampler, so one curve under OBB; it converges to the Both reference
          if (!g.triangle)
+            for (const uint32_t spp : sweepSpp)
+               benches.emplace_back(agg, makeBenchData("BxDFOnly", std::format("bxdf-spp{:04}", spp), -1, int(MisMode::BxDFOnly), Arch::Megakernel, uint32_t(spp / sppPerInvocation)));
+   #endif // NBL_BENCH_SPP_SWEEP == 2
+#else
+         benches.reserve(2u * 2u * std::size(archRows) + 1u);
+         for (const MisMode mis : { MisMode::Both, MisMode::NEEOnly })
          {
-            // OBB: MIS-mode axis x NEE-selection axis (alias vs tree). BxDFOnly is the unbiased anchor.
-            benches.reserve(5);
-            benches.emplace_back(agg, makeBenchData("Both", "nee-alias", 1, int(MisMode::Both)));
-            benches.emplace_back(agg, makeBenchData("Both", "nee-tree", 0, int(MisMode::Both)));
-            benches.emplace_back(agg, makeBenchData("NEEOnly", "nee-alias", 1, int(MisMode::NEEOnly)));
-            benches.emplace_back(agg, makeBenchData("NEEOnly", "nee-tree", 0, int(MisMode::NEEOnly)));
-            benches.emplace_back(agg, makeBenchData("BxDFOnly", "bxdf", -1, int(MisMode::BxDFOnly)));
+            const std::string misLabel = mis == MisMode::Both ? "Both" : "NEEOnly";
+            for (const int useAlias : { 0, 1 })
+               for (const auto& a : archRows)
+               {
+                  if (mis == MisMode::NEEOnly && !a.neeOnly)
+                     continue;
+                  const std::string techLabel = std::string(useAlias ? "nee-alias-" : "nee-tree-") + a.label;
+                  benches.emplace_back(agg, makeBenchData(misLabel, techLabel, useAlias, int(mis), a.arch));
+               }
          }
-         else
-         {
-            // useAlias is explicit here now that the triangle path honors it; -1 would leave it at the GUI
-            // state and mislabel the row.
-            benches.reserve(4);
-            benches.emplace_back(agg, makeBenchData("Both", "nee-alias", 1, int(MisMode::Both)));
-            benches.emplace_back(agg, makeBenchData("Both", "nee-tree", 0, int(MisMode::Both)));
-            benches.emplace_back(agg, makeBenchData("NEEOnly", "nee-alias", 1, int(MisMode::NEEOnly)));
-            benches.emplace_back(agg, makeBenchData("NEEOnly", "nee-tree", 0, int(MisMode::NEEOnly)));
-         }
+         // BxDFOnly is the unbiased anchor, no NEE so no selection or architecture axis
+         if (!g.triangle)
+            benches.emplace_back(agg, makeBenchData("BxDFOnly", "bxdf", -1, int(MisMode::BxDFOnly), Arch::Megakernel));
+#endif // NBL_BENCH_SPP_SWEEP
 
          agg.runSessionAndReport(Aggregator::makeSpan(benches, ctx));
       }
 
+      m_renderer->setMaxSppPerDispatch(savedSppPerDispatch);
+      m_renderer->setScrambleSeed(savedScrambleSeed);
       m_renderer->setUseAliasNEE(savedToggle);
       m_renderer->setMisMode(savedMisMode);
+      m_renderer->setPathArchitecture(savedArchitecture);
       m_renderer->setLeafSampler(savedSampler);
    }
 
@@ -1018,20 +1140,7 @@ public:
          {
             SSensorDynamics dyn = session->getActiveResources().currentSensorState;
             if (m_camera)
-            {
-               // True inverse of an orthonormal-rotation+translation 3x4 affine: (R^T, -R^T t).
-               // nbl::math::linalg::pseudoInverse3x4 leaves the 3x3 part as R rather than R^T (the
-               // double-transpose cancels out), so the path tracer would read a wrong column-2 and
-               // produce orientation-dependent roll. Roll it ourselves.
-               const float32_t3x4 V = float32_t3x4(m_camera->getGimbal().getViewMatrix());
-               float32_t3x4       invView;
-               for (int i = 0; i < 3; ++i)
-                  for (int j = 0; j < 3; ++j)
-                     invView[i][j] = V[j][i];
-               for (int i = 0; i < 3; ++i)
-                  invView[i][3] = -(invView[i][0] * V[0][3] + invView[i][1] * V[1][3] + invView[i][2] * V[2][3]);
-               dyn.invView = invView;
-            }
+               dyn.invView = cameraInvView();
             // Max path depth is app-driven like the camera: lazily seed from the
             // session, then apply our copy every frame so a GUI change shows up as a
             // prev->cur delta in update() and restarts accumulation.
@@ -1119,20 +1228,31 @@ public:
                capturedEvents.cameraMouse.insert(capturedEvents.cameraMouse.end(), events.begin(), events.end());
          },
          m_logger.get());
+      bool homeReleased = false;
       m_keyboard.consumeEvents(
          [&](const IKeyboardEventChannel::range_t& events) -> void
          {
             for (const auto& e : events)
                capturedEvents.keyboard.emplace_back(e);
             if (!imguiTakesKeyboard)
+            {
                capturedEvents.cameraKeyboard.insert(capturedEvents.cameraKeyboard.end(), events.begin(), events.end());
+               for (const auto& e : events)
+                  if (e.keyCode == ui::EKC_HOME && e.action == SKeyboardEvent::ECA_RELEASED)
+                     homeReleased = true;
+            }
          },
          m_logger.get());
 
       const auto now      = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch());
       const auto controls = m_cameraController.collect(now, capturedEvents.cameraKeyboard, capturedEvents.cameraMouse);
       if (m_camera)
+      {
          m_camera->manipulate(controls);
+         // Home puts the camera back where the sensor had it, on release like the old camera
+         if (homeReleased)
+            aimCamera(m_cameraHomePosition, m_cameraHomeTarget);
+      }
 
       if (m_uiManager)
       {
@@ -1197,6 +1317,15 @@ private:
    ext::cameras::CCameraMouseKeyboardController m_cameraController;
    float                                        m_cameraMoveSpeed   = 1.f;
    float                                        m_cameraRotateSpeed = 1.f;
+   // the sensor pose the camera was seeded from, where Home takes it back to
+   hlsl::float64_t3                             m_cameraHomePosition = hlsl::float64_t3(0.0);
+   hlsl::float64_t3                             m_cameraHomeTarget   = hlsl::float64_t3(0.0, 0.0, -1.0);
+
+   // +Y up; a view straight up or down falls back to +Z
+   bool aimCamera(const hlsl::float64_t3& position, const hlsl::float64_t3& target)
+   {
+      return m_camera->setLookAt(position, target, hlsl::float64_t3(0.0, 1.0, 0.0)) || m_camera->setLookAt(position, target, hlsl::float64_t3(0.0, 0.0, 1.0));
+   }
 
    // WASD moves, E/Q fly up and down, the mouse looks while the left button is held. The default binding is rebuilt
    // and scaled on every speed change so scaling never compounds; a scale of 1 matches the rates of the old camera.
@@ -1267,8 +1396,58 @@ private:
       if (m_renderer)
       {
          m_uiManager->getSceneWindow().setProbePdfSum(m_renderer->getProbePdfSum());
-         m_uiManager->getSceneWindow().setNeeStats(m_renderer->getNeeStats().data());
+         const auto& moments = m_renderer->getNeeMoments();
+         m_uiManager->getSceneWindow().setNeeStats(m_renderer->getNeeStats().data(), moments.count, moments.sum, moments.sumSq, moments.window);
       }
+   }
+
+   // Free-camera poses saved from the GUI, one file per scene so a view survives rebuilds.
+   struct SSavedView
+   {
+      float32_t3 position;
+      float32_t3 target;
+      float32_t3 up;
+   };
+   nbl::core::vector<SSavedView> m_savedViews;
+
+   std::filesystem::path savedViewsPath() const { return std::filesystem::current_path() / "views" / (benchSceneLabel() + ".txt"); }
+
+   void loadSavedViews()
+   {
+      m_savedViews.clear();
+      std::ifstream file(savedViewsPath());
+      SSavedView    v;
+      while (file >> v.position.x >> v.position.y >> v.position.z >> v.target.x >> v.target.y >> v.target.z >> v.up.x >> v.up.y >> v.up.z)
+         m_savedViews.push_back(v);
+      if (m_uiManager)
+         m_uiManager->getSceneWindow().setSavedViewCount(m_savedViews.size());
+   }
+
+   void writeSavedViews()
+   {
+      const auto      path = savedViewsPath();
+      std::error_code ec;
+      std::filesystem::create_directories(path.parent_path(), ec);
+      std::ofstream file(path, std::ios::trunc);
+      // {} prints the shortest float that reads back exactly
+      for (const auto& v : m_savedViews)
+         file << std::format("{} {} {} {} {} {} {} {} {}\n", v.position.x, v.position.y, v.position.z, v.target.x, v.target.y, v.target.z, v.up.x, v.up.y, v.up.z);
+      if (!file)
+         m_logger->log("Failed to write saved views to %s", ILogger::ELL_ERROR, path.string().c_str());
+      if (m_uiManager)
+         m_uiManager->getSceneWindow().setSavedViewCount(m_savedViews.size());
+   }
+
+   // The pose change restarts accumulation through the per-frame camera push.
+   void applySavedView(const size_t viewIndex)
+   {
+      if (viewIndex >= m_savedViews.size())
+         return;
+      if (!m_camera)
+         return;
+      const auto& v = m_savedViews[viewIndex];
+      if (!m_camera->setLookAt(hlsl::float64_t3(v.position), hlsl::float64_t3(v.target), hlsl::float64_t3(v.up)))
+         m_logger->log("Saved view %zu has a degenerate look direction", ILogger::ELL_ERROR, viewIndex);
    }
 
    // Seed the camera from the current scene/sensor pose.
@@ -1286,8 +1465,9 @@ private:
       m_cameraMoveSpeed   = s.dynamicDefaults.moveSpeed * 0.005f;
       m_cameraRotateSpeed = nbl::hlsl::isnan(s.dynamicDefaults.rotateSpeed) ? 1.f : s.dynamicDefaults.rotateSpeed;
       m_camera            = make_smart_refctd_ptr<ext::cameras::CFPSCamera>(pos, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpRightHanded());
-      // +Y up; a sensor looking straight up or down falls back to +Z
-      if (!m_camera->setLookAt(pos, pos + fwd, hlsl::float64_t3(0.0, 1.0, 0.0)) && !m_camera->setLookAt(pos, pos + fwd, hlsl::float64_t3(0.0, 0.0, 1.0)))
+      m_cameraHomePosition = pos;
+      m_cameraHomeTarget   = pos + fwd;
+      if (!aimCamera(m_cameraHomePosition, m_cameraHomeTarget))
          m_logger->log("Could not aim the camera along sensor %zu's view direction", ILogger::ELL_ERROR, sensorIdx);
       m_cameraController.reset();
       rebuildCameraBinding();

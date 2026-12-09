@@ -393,6 +393,8 @@ class CSphericalTriangleGenerateTester
       pass &= runMomentMatching("stress", generateStressTriangleVertices, 200, 10, 20000, 0.08, 0.03);
       // Distant triangles
       pass &= testDistantTriangles();
+      // Distant triangles created with their vertices, which switch to area sampling
+      pass &= testAreaFallback();
       return pass;
    }
 
@@ -785,6 +787,138 @@ class CSphericalTriangleGenerateTester
       }
 
       return pass;
+   }
+
+   // -------------------------------------------------------------------------
+   // Area fallback: the distant triangles above that Arvo cannot handle in
+   // float32, created with their world-space vertices so they sample by area.
+   // Hard failures at every distance:
+   //   - half-space counting against area ratios checks generate()
+   //   - E[1/pdf] = solid angle (float64 Van Oosterom-Strackee) checks the
+   //     pdf against the samples, for the plain and the projected sampler
+   //   - forwardPdf == backwardPdf, and forwardWeight == backwardWeight for
+   //     the projected sampler, check the two pdf paths agree
+   //   - generateInverse(generate(u)) == u checks the inverse
+   // -------------------------------------------------------------------------
+   bool testAreaFallback()
+   {
+      using sampler_t           = sampling::SphericalTriangle<float32_t>;
+      using projected_sampler_t = sampling::ProjectedSphericalTriangle<float32_t>;
+      SeededTestContext ctx;
+      std::uniform_real_distribution<float> uDist(0.0f, 1.0f);
+      std::uniform_real_distribution<float> jitter(-0.3f, 0.3f);
+      constexpr uint32_t TrianglesPerDistance = 30u;
+      constexpr uint32_t Samples              = 20000u;
+      uint32_t tested = 0u, notFallback = 0u;
+
+      for (const float dist : { 100.0f, 1000.0f, 10000.0f })
+      {
+         // float32 plane intersection loses about eps * dist against a unit triangle
+         const float64_t roundtripTol = 1e-4 + 2e-6 * static_cast<float64_t>(dist);
+         for (uint32_t t = 0; t < TrianglesPerDistance; t++)
+         {
+            // ~1 unit triangle at `dist`, tilted out of the view plane by up to 0.3
+            const float32_t3 centerDir = generateRandomUnitVector(ctx.rng);
+            const float32_t3 center    = centerDir * dist;
+            float32_t3 t1, t2;
+            buildTangentFrame(centerDir, t1, t2);
+            const float32_t3 w[3] = {
+               center + t1 * (0.5f + jitter(ctx.rng)) + t2 * jitter(ctx.rng) + centerDir * jitter(ctx.rng),
+               center - t1 * (0.25f + jitter(ctx.rng)) + t2 * (0.433f + jitter(ctx.rng)) + centerDir * jitter(ctx.rng),
+               center - t1 * (0.25f + jitter(ctx.rng)) - t2 * (0.433f + jitter(ctx.rng)) + centerDir * jitter(ctx.rng)
+            };
+            const float32_t3 origin(0.0f, 0.0f, 0.0f);
+            auto shape   = shapes::SphericalTriangle<float32_t>::create(w, origin);
+            auto sampler = sampler_t::create(shape, w, origin);
+            if (!sampler.areaFallback)
+            {
+               notFallback++;
+               continue;
+            }
+            // the receiver faces the triangle, else the warp's corner densities are all zero
+            const float32_t3 receiverNormal = normalize(centerDir + t1 * 0.8f);
+            auto projected = projected_sampler_t::create(shape, w, origin, receiverNormal, false);
+
+            // float64 solid angle of the world triangle, the reference for E[1/pdf]
+            float64_t d[3][3];
+            for (uint32_t i = 0; i < 3; i++)
+            {
+               const float64_t x = w[i].x, y = w[i].y, z = w[i].z;
+               const float64_t len = std::sqrt(x * x + y * y + z * z);
+               d[i][0] = x / len; d[i][1] = y / len; d[i][2] = z / len;
+            }
+            const auto dot64 = [](const float64_t* a, const float64_t* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+            const float64_t triple = d[0][0] * (d[1][1] * d[2][2] - d[1][2] * d[2][1]) - d[0][1] * (d[1][0] * d[2][2] - d[1][2] * d[2][0]) + d[0][2] * (d[1][0] * d[2][1] - d[1][1] * d[2][0]);
+            const float64_t solidAngle = 2.0 * std::atan2(std::abs(triple), 1.0 + dot64(d[0], d[1]) + dot64(d[1], d[2]) + dot64(d[2], d[0]));
+
+            // half-space cut through vertex 0 and a point at `interp` on the opposite edge: area fraction is exactly interp.
+            // float64: in float32 the cross of two nearly parallel vectors this far out is rounded as large as the signal
+            const float64_t interp = 0.2 + 0.6 * static_cast<float64_t>(uDist(ctx.rng));
+            float64_t M[3], cutNormal[3];
+            for (uint32_t k = 0; k < 3; k++)
+               M[k] = static_cast<float64_t>(w[1][k]) * (1.0 - interp) + static_cast<float64_t>(w[2][k]) * interp;
+            const float64_t w0d[3] = { w[0].x, w[0].y, w[0].z };
+            cutNormal[0] = w0d[1] * M[2] - w0d[2] * M[1];
+            cutNormal[1] = w0d[2] * M[0] - w0d[0] * M[2];
+            cutNormal[2] = w0d[0] * M[1] - w0d[1] * M[0];
+            const auto sideOf = [&](const float32_t3 v) { return static_cast<float64_t>(v.x) * cutNormal[0] + static_cast<float64_t>(v.y) * cutNormal[1] + static_cast<float64_t>(v.z) * cutNormal[2]; };
+            const float64_t w2Side = sideOf(w[2]);
+
+            uint32_t onW2Side = 0u;
+            float64_t sumRcpPdf = 0.0, sumRcpProjectedPdf = 0.0, worstPdfMismatch = 0.0, worstWeightMismatch = 0.0, worstRoundtrip = 0.0;
+            for (uint32_t i = 0; i < Samples; i++)
+            {
+               // u.y above 0.01: at u.y = 0 every u.x maps to vertex B, so u.x is not recoverable
+               const float32_t2 u(uDist(ctx.rng), 0.01f + 0.99f * uDist(ctx.rng));
+               typename sampler_t::cache_type cache;
+               const float32_t3 L = sampler.generate(u, cache);
+               const float64_t fwd = sampler.forwardPdf(u, cache);
+               const float64_t bwd = sampler.backwardPdf(L);
+               sumRcpPdf += 1.0 / fwd;
+               worstPdfMismatch = std::max(worstPdfMismatch, std::abs(fwd - bwd) / fwd);
+               if (sideOf(L) * w2Side > 0.0)
+                  onW2Side++;
+               // u.x moves the point by only sqrt(u.y) of an edge, so its error is weighed by that: a position error, not a parameter error
+               const float32_t2 uInv = sampler.generateInverse(L);
+               worstRoundtrip = std::max(worstRoundtrip, static_cast<float64_t>(std::max(std::sqrt(u.y) * std::abs(uInv.x - u.x), std::abs(uInv.y - u.y))));
+
+               typename projected_sampler_t::cache_type pCache;
+               const float32_t3 pL = projected.generate(u, pCache);
+               const float64_t pFwd = projected.forwardWeight(u, pCache);
+               sumRcpProjectedPdf += 1.0 / projected.forwardPdf(u, pCache);
+               worstWeightMismatch = std::max(worstWeightMismatch, std::abs(pFwd - static_cast<float64_t>(projected.backwardWeight(pL))) / pFwd);
+            }
+            tested++;
+
+            // the w2 side of the cut holds the sub-triangle (w0, M, w2), area fraction 1 - interp
+            const float64_t halfSpaceErr  = std::abs(static_cast<float64_t>(onW2Side) / Samples - (1.0 - interp));
+            const float64_t rcpPdfErr     = std::abs(sumRcpPdf / Samples / solidAngle - 1.0);
+            const float64_t projectedErr  = std::abs(sumRcpProjectedPdf / Samples / solidAngle - 1.0);
+            const bool ok = halfSpaceErr < 0.02 && rcpPdfErr < 0.01 && projectedErr < 0.03 && worstPdfMismatch < 1e-3 && worstWeightMismatch < 1e-2 && worstRoundtrip < roundtripTol;
+            if (!ok)
+            {
+               ctx.failCount++;
+               if (ctx.failCount <= 5)
+               {
+                  m_logger->log("[SphericalTriangle::areaFallback] d=%g tri %u: half-space err %e (tol 2e-2), E[1/pdf]/SA-1 %e (tol 1e-2), projected %e (tol 3e-2), fwd/bwd pdf %e (tol 1e-3), projected fwd/bwd weight %e (tol 1e-2), roundtrip %e (tol %e)",
+                     system::ILogger::ELL_ERROR, dist, t, halfSpaceErr, rcpPdfErr, projectedErr, worstPdfMismatch, worstWeightMismatch, worstRoundtrip, roundtripTol);
+                  logTriangleInfo(m_logger, shape.vertices[0], shape.vertices[1], shape.vertices[2]);
+               }
+            }
+         }
+      }
+
+      // every one of these triangles is tiny and nearly face-on, so each must take the fallback
+      if (notFallback)
+      {
+         ctx.failCount++;
+         m_logger->log("[SphericalTriangle::areaFallback] %u distant triangles did not take the area fallback", system::ILogger::ELL_ERROR, notFallback);
+      }
+      if (ctx.failCount == 0)
+         m_logger->log("  [SphericalTriangle::areaFallback] PASSED (%u triangles at d=100,1000,10000 x %u samples)", system::ILogger::ELL_PERFORMANCE, tested, Samples);
+      else
+         m_logger->log("  [SphericalTriangle::areaFallback] FAILED (%u failures, %u triangles tested)", system::ILogger::ELL_ERROR, ctx.failCount, tested);
+      return ctx.finalize(m_logger, "SphericalTriangle::areaFallback");
    }
 
    system::ILogger* m_logger;

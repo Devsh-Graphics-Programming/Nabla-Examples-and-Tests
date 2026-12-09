@@ -32,6 +32,7 @@ enum SAMPLING_MODE_FLAGS : uint32_t
    FLAG_PROJECTED   = 0x2000,
    FLAG_BILINEAR    = 0x4000,
    FLAG_CREATE_ONLY = 0x8000,
+   FLAG_MIS_WEIGHT  = 0x40000, // the benchmark also sinks forwardWeight (UsePdfAsWeight=false inner, ex40's Both-mode path)
 
    // ---- dense-ID extractor for host-side array indexing ----
    DENSE_ID_MASK = 0xFF,
@@ -50,11 +51,14 @@ enum SAMPLING_MODE_FLAGS : uint32_t
 
    OBB_FACE_DIRECT                     = 7 | FLAG_OBB_FACE,
 
-   SILHOUETTE_CREATION_ONLY            = 8 | FLAG_SILHOUETTE | FLAG_CREATE_ONLY,
-   PYRAMID_CREATION_ONLY               = 9 | FLAG_PYRAMID | FLAG_CREATE_ONLY,
-   CALIPER_PYRAMID_CREATION_ONLY       = 10 | FLAG_PYRAMID | FLAG_CALIPER | FLAG_CREATE_ONLY,
+   PROJ_SPH_RECT_MIS_FROM_PYRAMID      = 8 | FLAG_PYRAMID | FLAG_PROJECTED | FLAG_MIS_WEIGHT,
 
-   Count = 11,  // count of distinct dense IDs
+   // creation-only modes must stay last, CountWithoutCreateOnly relies on it
+   SILHOUETTE_CREATION_ONLY            = 9 | FLAG_SILHOUETTE | FLAG_CREATE_ONLY,
+   PYRAMID_CREATION_ONLY               = 10 | FLAG_PYRAMID | FLAG_CREATE_ONLY,
+   CALIPER_PYRAMID_CREATION_ONLY       = 11 | FLAG_PYRAMID | FLAG_CALIPER | FLAG_CREATE_ONLY,
+
+   Count = 12,  // count of distinct dense IDs
    CountWithoutCreateOnly = Count - 3 // count of modes that aren't "creation only" (i.e. that produce samples)
 };
 
@@ -71,9 +75,10 @@ constexpr SAMPLING_MODE_FLAGS kAllModes[SAMPLING_MODE_FLAGS::Count] = {
    SAMPLING_MODE_FLAGS::PROJECTED_PARALLELOGRAM_SOLID_ANGLE,  // dense 5
    SAMPLING_MODE_FLAGS::BILINEAR_FROM_PYRAMID,                // dense 6
    SAMPLING_MODE_FLAGS::OBB_FACE_DIRECT,                      // dense 7
-   SAMPLING_MODE_FLAGS::SILHOUETTE_CREATION_ONLY,             // dense 8
-   SAMPLING_MODE_FLAGS::PYRAMID_CREATION_ONLY,                // dense 9
-   SAMPLING_MODE_FLAGS::CALIPER_PYRAMID_CREATION_ONLY,        // dense 10
+   SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID,       // dense 8
+   SAMPLING_MODE_FLAGS::SILHOUETTE_CREATION_ONLY,             // dense 9
+   SAMPLING_MODE_FLAGS::PYRAMID_CREATION_ONLY,                // dense 10
+   SAMPLING_MODE_FLAGS::CALIPER_PYRAMID_CREATION_ONLY,        // dense 11
 };
 #endif
 

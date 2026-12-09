@@ -3,35 +3,33 @@
 
 #include "common.hlsl"
 
-// Shared by raygen (hit-emission + inline NEE shadow check) and the deferred NEE compute pass
-// (ray-query shadow check), so both resolve a hit to the same emitter ID.
+// Shared by the raygens (hit emission) and the NEE shadow ray queries, so both resolve a hit to the same emitter ID.
 
-uint32_t resolveEmitterID(const uint32_t instanceCustomIndex, const uint32_t geometryIndex)
+// per instancedGeometryID (instanceCustomIndex + GeometryIndex()): the emitter ID (OBB) or the geometry's base triangle index (PerTriangle)
+uint32_t loadGeometryEmitterEntry(const uint32_t instancedGeometryID)
 {
    if (gScene.init.pInstancedGeometryToEmitter == 0)
       return nbl::this_example::NonEmitterCustomIndex;
-   return vk::RawBufferLoad<uint32_t>(gScene.init.pInstancedGeometryToEmitter + uint64_t(instanceCustomIndex + geometryIndex) * 4ull);
+   return vk::RawBufferLoad<uint32_t>(gScene.init.pInstancedGeometryToEmitter + uint64_t(instancedGeometryID) * 4ull);
 }
 
-// Per-hit key, the value SEmitterGPU::hitKey stores for that emitter. OBB: the emitter ID, one per
-// (instance, geometry). Triangle baseline: the map stores each geometry's BASE triangle index, so the
-// hit's triangle is base + PrimitiveIndex(), in selection order.
-uint32_t resolveHitKey(const uint32_t instanceCustomIndex, const uint32_t geometryIndex, const uint32_t primitiveID)
+// the value SEmitterGPU::hitKey stores: the emitter ID (OBB) or base + PrimitiveIndex() in selection order (PerTriangle)
+uint32_t resolveHitKey(const uint32_t instancedGeometryID, const uint32_t primitiveID)
 {
-   const uint32_t base = resolveEmitterID(instanceCustomIndex, geometryIndex);
+   const uint32_t base = loadGeometryEmitterEntry(instancedGeometryID);
 #if NBL_NEE_LEAF_MODE != 0
-   return (base < nbl::this_example::NonEmitterCustomIndex) ? (base + primitiveID) : base;
+   return nbl::hlsl::select(base < nbl::this_example::NonEmitterCustomIndex, base + primitiveID, base);
 #else
    return base;
 #endif
 }
 
-// Per-hit emitter ID. Triangle baseline goes through pTriToEmitter since leaves were Morton-reordered.
-uint32_t resolveHitEmitterID(const uint32_t instanceCustomIndex, const uint32_t geometryIndex, const uint32_t primitiveID)
+// per-hit emitter ID, PerTriangle goes through pTriToEmitter since the leaves were Morton-reordered
+uint32_t resolveHitEmitterID(const uint32_t instancedGeometryID, const uint32_t primitiveID)
 {
-   const uint32_t key = resolveHitKey(instanceCustomIndex, geometryIndex, primitiveID);
+   const uint32_t key = resolveHitKey(instancedGeometryID, primitiveID);
 #if NBL_NEE_LEAF_MODE != 0
-   if (key >= nbl::this_example::NonEmitterCustomIndex || gScene.init.pTriToEmitter == 0)
+   if (nbl::hlsl::select(key >= nbl::this_example::NonEmitterCustomIndex, true, gScene.init.pTriToEmitter == 0))
       return nbl::this_example::NonEmitterCustomIndex;
    return vk::RawBufferLoad<uint32_t>(gScene.init.pTriToEmitter + uint64_t(key) * 4ull);
 #else

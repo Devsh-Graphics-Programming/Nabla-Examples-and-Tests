@@ -489,7 +489,7 @@ public:
 
    // Auto-sizes the dispatch count so the measured window covers ~targetBudgetMs
    // of GPU work. Pilots with a small N, then either scales to the budget or
-   // doubles when the pilot is too noisy (sub-millisecond) to extrapolate.
+   // grows 4x when the pilot is too noisy (sub-millisecond) to extrapolate.
    //
    // `samples` controls jitter robustness: values >1 take K independent
    // budget-sized timing windows and return the MEDIAN window, costing ~K *
@@ -498,20 +498,29 @@ public:
    TimingResult runTimedBudgeted(uint32_t warmupDispatches, uint64_t targetBudgetMs, const DispatchFn& bindOnce, const DispatchFn& dispatchOne, uint32_t samples)
    {
       const uint64_t     targetBudgetNs = targetBudgetMs * 1'000'000ull;
-      constexpr uint32_t kPilotN        = 64;
+      constexpr uint32_t kPilotN        = 8;
       constexpr uint32_t kMaxN          = 1u << 24; // safety cap for ultra-fast shaders
+      constexpr double   kHeadroom      = 1.1;
+      constexpr double   kWarmupNs      = 50'000'000.0;
+      const auto         warmupFor      = [&](const TimingResult& t, const uint32_t n) -> uint32_t
+      {
+         const double perDispatch = t.elapsed_ns / double(std::max(n, 1u));
+         if (warmupDispatches == 0u || !(perDispatch > 0.0))
+            return warmupDispatches;
+         return uint32_t(std::clamp(std::ceil(kWarmupNs / perDispatch), 1.0, double(warmupDispatches)));
+      };
       uint32_t           dispatchesPerSubmit = 1u;
-      TimingResult       r                   = runTimed(warmupDispatches, kPilotN, bindOnce, dispatchOne, dispatchesPerSubmit);
+      TimingResult       r                   = runTimed(std::min(warmupDispatches, kPilotN), kPilotN, bindOnce, dispatchOne, dispatchesPerSubmit);
       dispatchesPerSubmit                    = estimateDispatchesPerSubmit(r, kPilotN);
       uint32_t           lastN          = kPilotN;
-      while (r.elapsed_ns > targetBudgetNs && lastN > 1u)
+      while (r.elapsed_ns > 1.5 * double(targetBudgetNs) && lastN > 1u)
       {
-         const double scale = double(targetBudgetNs) / r.elapsed_ns;
+         const double scale = kHeadroom * double(targetBudgetNs) / r.elapsed_ns;
          uint32_t     nextN = uint32_t(std::max(1.0, std::floor(double(lastN) * scale)));
          if (nextN >= lastN)
             nextN = lastN - 1u;
 
-         r                   = runTimed(warmupDispatches, nextN, bindOnce, dispatchOne, dispatchesPerSubmit);
+         r                   = runTimed(warmupFor(r, lastN), nextN, bindOnce, dispatchOne, dispatchesPerSubmit);
          dispatchesPerSubmit = estimateDispatchesPerSubmit(r, nextN);
          lastN               = nextN;
       }
@@ -521,16 +530,16 @@ public:
          uint32_t nextN;
          if (r.elapsed_ns > 1'000'000ull) // > 1 ms, stable enough to scale
          {
-            const double scale = double(targetBudgetNs) / double(r.elapsed_ns);
+            const double scale = kHeadroom * double(targetBudgetNs) / double(r.elapsed_ns);
             nextN              = uint32_t(std::min<double>(double(kMaxN), std::ceil(double(lastN) * scale)));
          }
          else
          {
-            nextN = std::min(kMaxN, lastN * 2);
+            nextN = std::min(kMaxN, lastN * 4);
          }
          if (nextN <= lastN)
             break; // converged
-         r                   = runTimed(warmupDispatches, nextN, bindOnce, dispatchOne, dispatchesPerSubmit);
+         r                   = runTimed(warmupFor(r, lastN), nextN, bindOnce, dispatchOne, dispatchesPerSubmit);
          dispatchesPerSubmit = estimateDispatchesPerSubmit(r, nextN);
          lastN               = nextN;
       }
@@ -547,7 +556,7 @@ public:
       ns.push_back(r.elapsed_ns);
       for (uint32_t i = 1; i < samples; ++i)
       {
-         const TimingResult ri = runTimed(warmupDispatches, lastN, bindOnce, dispatchOne, dispatchesPerSubmit);
+         const TimingResult ri = runTimed(warmupFor(r, lastN), lastN, bindOnce, dispatchOne, dispatchesPerSubmit);
          ns.push_back(ri.elapsed_ns);
       }
       std::sort(ns.begin(), ns.end());

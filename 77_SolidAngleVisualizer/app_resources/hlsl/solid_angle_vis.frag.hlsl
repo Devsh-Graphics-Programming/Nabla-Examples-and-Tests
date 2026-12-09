@@ -30,7 +30,8 @@ template<> struct SelectSampler<SAMPLING_MODE_FLAGS::PYRAMID_CREATION_ONLY>     
 template<> struct SelectSampler<SAMPLING_MODE_FLAGS::SPH_RECT_FROM_CALIPER_PYRAMID>       { using type = SphericalPyramid<true, sampling::SphericalRectangle<float32_t> >; };
 template<> struct SelectSampler<SAMPLING_MODE_FLAGS::CALIPER_PYRAMID_CREATION_ONLY>       { using type = SphericalPyramid<true, sampling::SphericalRectangle<float32_t> >; };
 template<> struct SelectSampler<SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_FROM_PYRAMID>          { using type = SphericalPyramid<false, sampling::ProjectedSphericalRectangle<float32_t> >; };
-template<> struct SelectSampler<SAMPLING_MODE_FLAGS::BILINEAR_FROM_PYRAMID>               { using type = SphericalPyramid<false, BilinearSampler>; };
+template<> struct SelectSampler<SAMPLING_MODE_FLAGS::PROJ_SPH_RECT_MIS_FROM_PYRAMID>      { using type = SphericalPyramid<false, sampling::ProjectedSphericalRectangle<float32_t, false> >; };
+template<> struct SelectSampler<SAMPLING_MODE_FLAGS::BILINEAR_FROM_PYRAMID>              { using type = SphericalPyramid<false, BilinearSampler>; };
 template<> struct SelectSampler<SAMPLING_MODE_FLAGS::OBB_FACE_DIRECT>                     { using type = OBBFaceSampler; };
 template<> struct SelectSampler<SAMPLING_MODE_FLAGS::SILHOUETTE_CREATION_ONLY>            { using type = Parallelogram; };
 

@@ -591,7 +591,8 @@ auto CSceneLoader::load(SLoadParams&& _params) -> SLoadResult
 	// return
 	return {
 		.scene = IAsset::castDown<const ICPUScene>(asset.getContents()[0]),
-		.sensors = std::move(sensors)
+		.sensors = std::move(sensors),
+		.instanceEmitterRadiance = meta->m_instanceEmitterRadiance
 	};
 }
 

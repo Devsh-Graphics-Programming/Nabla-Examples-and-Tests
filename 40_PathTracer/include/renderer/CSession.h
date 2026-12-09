@@ -65,12 +65,9 @@ class CSession final : public core::IReferenceCounted
 			TriArvo_Alias_NEEOnly,      // NBL_NEE_LEAF_MODE=2, NBL_MIS_MODE=0
 			TriProjected_Alias_Both,    // NBL_NEE_LEAF_MODE=3
 			TriProjected_Alias_NEEOnly, // NBL_NEE_LEAF_MODE=3, NBL_MIS_MODE=0
-			// Raygen only writes per-bounce request slots and differs solely by emitter-ID resolution, so
-			// one variant per (leaf granularity, MIS mode). The sampler choice lives in the compute pipeline.
-			NEEOnly_Deferred,    // NBL_NEE_DEFERRED=1, NBL_MIS_MODE=0
-			TriNEEOnly_Deferred, // NBL_NEE_DEFERRED=1, NBL_MIS_MODE=0, NBL_NEE_LEAF_MODE=1
-			Both_Deferred,       // NBL_NEE_DEFERRED=1
-			TriBoth_Deferred,    // NBL_NEE_DEFERRED=1, NBL_NEE_LEAF_MODE=1
+			// Wavefront extend raygen, one per leaf granularity: the sampler lives in the NEE-sample compute pipeline.
+			Both_Wavefront,       // NBL_WAVEFRONT=1
+			TriBoth_Wavefront,    // NBL_WAVEFRONT=1, NBL_NEE_LEAF_MODE=1
 			Count
 		};
 
@@ -93,13 +90,11 @@ class CSession final : public core::IReferenceCounted
 			}
 		}
 
-		static BeautyVariant beautyVariantFor(const MisMode misMode, const bool useAlias, const LightSampler sampler = LightSampler::OBB, const bool deferredNEE = false)
+		static BeautyVariant beautyVariantFor(const MisMode misMode, const bool useAlias, const LightSampler sampler = LightSampler::OBB, const bool wavefrontActive = false)
 		{
-			// Deferred NEE: BxDF-only has no NEE so it falls through to the inline variant.
-			if (deferredNEE && misMode == MisMode::NEEOnly)
-				return (sampler == LightSampler::OBB) ? BeautyVariant::NEEOnly_Deferred : BeautyVariant::TriNEEOnly_Deferred;
-			if (deferredNEE && misMode == MisMode::Both)
-				return (sampler == LightSampler::OBB) ? BeautyVariant::Both_Deferred : BeautyVariant::TriBoth_Deferred;
+			// Wavefront is Both-only: NEE-only benchmarks the sampler in the megakernel, BxDF-only has no NEE.
+			if (wavefrontActive && misMode == MisMode::Both)
+				return (sampler == LightSampler::OBB) ? BeautyVariant::Both_Wavefront : BeautyVariant::TriBoth_Wavefront;
 			if (sampler != LightSampler::OBB)
 			{
 				// Triangle baseline selects by alias table or tree descent (useAlias); BxDFOnly has no NEE.
@@ -187,9 +182,10 @@ class CSession final : public core::IReferenceCounted
 			return std::min(1.f, float(m_accumulatedSpp) / float(maxSPP));
 		}
 
-		inline void onFrameRendered(uint16_t sppThisFrame)
+		// keepAccumulating is what the frame actually used, a forced fresh frame overrides the session's
+		inline void onFrameRendered(uint16_t sppThisFrame, const bool keepAccumulating)
 		{
-			if (m_active.currentSensorState.keepAccumulating)
+			if (keepAccumulating)
 				m_accumulatedSpp += sppThisFrame;
 			else
 				m_accumulatedSpp = sppThisFrame;

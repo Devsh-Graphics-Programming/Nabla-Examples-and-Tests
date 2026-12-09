@@ -26,7 +26,7 @@
 // buildInner overload for the example-local BilinearSampler. Lives at global
 // namespace so unqualified lookup from SphericalPyramid<_, BilinearSampler>::create
 // (which the builtin defines in nbl::hlsl::sampling) finds it at instantiation.
-inline BilinearSampler buildInner(float32_t3x3 basis, float32_t2 r0, float32_t2 ext, BilinearSampler /*tag*/)
+inline BilinearSampler buildInner(float32_t3x3 basis, float32_t2 r0, float32_t2 ext, float32_t3 horizon, BilinearSampler /*tag*/)
 {
    return BilinearSampler::create(basis, r0, ext);
 }

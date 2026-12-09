@@ -107,6 +107,7 @@ inline std::optional<Baseline> loadBaselineFile(std::string label, const std::st
       readU64("local_mem_bytes", row.privateMemBytes);
       readU64("stack_bytes", row.stackBytes);
       readU64("subgroup_size", row.subgroupSize);
+      readU64("table_bytes", row.tableBytes);
 
       auto readUvec3 = [&](const char* key, nbl::hlsl::uint32_t3& out)
       {
@@ -171,6 +172,8 @@ inline bool writeReportFile(const std::string& path, const nlohmann::json& devic
       row["local_mem_bytes"]  = r.stats.privateMemBytes;
       row["stack_bytes"]      = r.stats.stackBytes;
       row["subgroup_size"]    = r.stats.subgroupSize;
+      if (r.tableBytes != 0)
+         row["table_bytes"]   = r.tableBytes;
 
       // Structured so JSON preserves the exact numeric type.
       if (!r.stats.unknowns.empty())
