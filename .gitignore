@@ -2,6 +2,7 @@
 *.pdb
 *.sse
 */bin/*
+build*/*
 # shader debug sideeffects
 preprocessed.hlsl
 compiled.spv

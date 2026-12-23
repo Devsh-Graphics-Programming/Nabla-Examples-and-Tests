@@ -93,7 +93,7 @@ if(NBL_EMBED_BUILTIN_RESOURCES)
     target_link_libraries(NblExtExamplesAPIBuiltinsBuild PUBLIC NblExtExamplesAPISPIRV)
 endif()
 
-NBL_GET_ALL_TARGETS(TARGETS)
+NBL_GET_ALL_TARGETS(TARGETS) # TODO: this is missing
 list(REMOVE_ITEM TARGETS ${LIB_NAME})
 
 # the Examples API proxy library CMake target name
