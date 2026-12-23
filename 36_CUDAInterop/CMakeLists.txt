@@ -8,7 +8,7 @@ set(CUDA_INTEROP_EXAMPLE_INCLUDE_DIRS
 	${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
 )
 
-nbl_create_executable_project(
+nabla_add_example(
 	""
 	""
 	"${CUDA_INTEROP_EXAMPLE_INCLUDE_DIRS}"

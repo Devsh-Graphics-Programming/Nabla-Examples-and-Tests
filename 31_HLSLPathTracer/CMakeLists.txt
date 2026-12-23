@@ -23,7 +23,7 @@ if(NBL_BUILD_IMGUI)
 		Nabla::ext::FullScreenTriangle
 	)
 
-	nbl_create_executable_project("" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}" "${NBL_EXECUTABLE_PROJECT_CREATION_PCH_TARGET}")
+	nabla_add_example("" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}" "${NBL_EXECUTABLE_PROJECT_CREATION_PCH_TARGET}")
 	find_package(nlohmann_json CONFIG REQUIRED)
 	target_link_libraries(${EXECUTABLE_NAME} PRIVATE nlohmann_json::nlohmann_json)
 	find_package(argparse CONFIG REQUIRED)

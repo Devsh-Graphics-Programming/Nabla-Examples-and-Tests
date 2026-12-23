@@ -8,7 +8,7 @@ set(NBL_EXTRA_SOURCES
 #	"${NBL_ROOT_PATH}/src/nbl/asset/material_compiler3/CFrontendIR.cpp"
 )
 
-nbl_create_executable_project("${NBL_EXTRA_SOURCES}" "" "" "" "${NBL_EXECUTABLE_PROJECT_CREATION_PCH_TARGET}")
+nabla_add_example("${NBL_EXTRA_SOURCES}" "" "" "" "${NBL_EXECUTABLE_PROJECT_CREATION_PCH_TARGET}")
 
 if(NBL_EMBED_BUILTIN_RESOURCES)
 	set(_BR_TARGET_ ${EXECUTABLE_NAME}_builtinResourceData)

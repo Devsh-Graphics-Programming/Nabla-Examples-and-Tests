@@ -24,7 +24,7 @@ if(TARGET Nabla::ext::FullScreenTriangle AND TARGET Nabla::ext::Cameras AND TARG
 		Nabla::ext::Cameras
 	)
 
-	nbl_create_executable_project("${NBL_EXTRA_SOURCES}" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}")
+	nabla_add_example("${NBL_EXTRA_SOURCES}" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}")
 
 	find_package(argparse CONFIG REQUIRED)
 	find_package(nlohmann_json CONFIG REQUIRED)

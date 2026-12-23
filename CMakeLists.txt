@@ -21,12 +21,6 @@ set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/conan_pr
 
 project(NablaExamples LANGUAGES CXX C)
 
-if(NABLA_SOURCE_DIR)
-    add_subdirectory("${NABLA_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/nabla")
-else()
-    find_package(Nabla CONFIG REQUIRED)
-endif()
-
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CONFIGURATION_TYPES "Debug;Release;RelWithDebInfo")

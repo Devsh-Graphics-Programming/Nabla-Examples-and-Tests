@@ -15,7 +15,7 @@ set(NBL_LIBRARIES
 	Nabla::ext::FullScreenTriangle
 )
 
-nbl_create_executable_project(
+nabla_add_example(
 	""                                  # extra .cpp files (none)
 	""                                  # extra compile options (none)
 	"${NBL_INCLUDE_SEARCH_DIRECTORIES}"

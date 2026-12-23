@@ -22,7 +22,7 @@ set(EXTRA_SOURCES
 	../../src/nbl/ext/FFT/FFT.cpp
 )
 
-nbl_create_executable_project(
+nabla_add_example(
 	"${EXTRA_SOURCES}"
 	""
 	"${DENOISER_TONEMAPPER_EXAMPLE_INCLUDE_DIRS}"

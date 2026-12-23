@@ -1,6 +1,6 @@
 include(common)
 
-nbl_create_executable_project("" "" "" "")
+nabla_add_example("" "" "" "")
 
 NBL_CREATE_RESOURCE_ARCHIVE(
 	NAMESPACE nbl::this_example::builtin

@@ -6,4 +6,4 @@ list(APPEND NBL_LIBRARIES
 )
 
 
-nbl_create_executable_project("" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}")
+nabla_add_example("" "" "${NBL_INCLUDE_SERACH_DIRECTORIES}" "${NBL_LIBRARIES}")

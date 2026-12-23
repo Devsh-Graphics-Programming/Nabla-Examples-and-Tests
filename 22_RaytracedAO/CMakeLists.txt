@@ -37,14 +37,14 @@ set(EXTRA_SOURCES
 	SimpleJson.cpp
 )
 
-nbl_create_executable_project(
+nabla_add_example(
 	"${EXTRA_SOURCES}"
 	""
 	"${RAY_TRACED_AO_EXAMPLE_INCLUDE_DIRS}"
 	"${RAY_TRACED_AO_EXAMPLE_LIBS}"
 )
 
-# TODO: Abstract this stuff away inside `nbl_create_executable_project`
+# TODO: Abstract this stuff away inside `nabla_add_example`
 if(NBL_RUN_TESTS)
 	get_target_property(_RTAO_OUTPUT_RUNTIME_RELEASE_ ${EXECUTABLE_NAME} RUNTIME_OUTPUT_DIRECTORY_RELEASE)
 	set(_NBL_PATHTRACER_EXE_ "${_RTAO_OUTPUT_RUNTIME_RELEASE_}/${EXECUTABLE_NAME}.exe" CACHE FILEPATH "")

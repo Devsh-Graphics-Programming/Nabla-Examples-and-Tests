@@ -8,7 +8,18 @@
     around 1 GB per configuration, so sharing it avoids significant disk space waste
 ]] 
 
-nbl_create_ext_library_project(ExamplesAPI "" "${CMAKE_CURRENT_SOURCE_DIR}/src/nbl/examples/pch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/include" "" "")
+set(LIB_NAME "NblExtExamplesAPI")
+project(${LIB_NAME})
+
+add_library(${LIB_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/src/nbl/examples/pch.cpp")
+
+target_link_libraries(${LIB_NAME} PUBLIC Nabla::Nabla)
+target_include_directories(${LIB_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
+set_target_properties(${LIB_NAME} PROPERTIES
+    DEBUG_POSTFIX _d
+    RELWITHDEBINFO_POSTFIX _rwdi
+)
 
 set_target_properties(${LIB_NAME} PROPERTIES DISABLE_PRECOMPILE_HEADERS OFF)
 target_precompile_headers(${LIB_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include/nbl/examples/PCH.hpp")

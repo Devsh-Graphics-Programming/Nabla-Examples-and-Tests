@@ -1,6 +1,6 @@
 include(common)
 
-nbl_create_executable_project("" "" "" "")
+nabla_add_example("" "" "" "")
 
 set(OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/auto-gen")
 
