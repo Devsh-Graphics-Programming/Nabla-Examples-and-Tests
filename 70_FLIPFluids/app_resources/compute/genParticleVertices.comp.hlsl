@@ -53,13 +53,17 @@ static const float2 quadUVs[4] = {
     float2(1, 1)
 };
 
+#include "nbl/builtin/hlsl/bda/__ptr.hlsl"
+using namespace nbl::hlsl;
+
 [numthreads(WorkgroupSize, 1, 1)]
+[shader("compute")]
 void main(uint32_t3 ID : SV_DispatchThreadID)
 {
     uint32_t pid = ID.x;
     Particle p;
 
-    int offset = sizeof(float32_t3) * pid;
+    uint32_t offset = sizeof(float32_t3) * pid;
     p.position = vk::RawBufferLoad<float32_t3>(pc.particlePosAddress + offset);
     p.velocity = vk::RawBufferLoad<float32_t3>(pc.particleVelAddress + offset);
 
@@ -112,6 +116,6 @@ void main(uint32_t3 ID : SV_DispatchThreadID)
 
         vertex.uv = quadUVs[vertexOrder[i]];
 
-        vk::RawBufferStore<VertexInfo>(pc.particleVerticesAddress + sizeof(VertexInfo) * (quadBeginIdx + i), vertex);
+        (bda::__ptr<VertexInfo>::create(pc.particleVerticesAddress)+(quadBeginIdx+i)).deref_restrict().store(vertex);
     }
 }

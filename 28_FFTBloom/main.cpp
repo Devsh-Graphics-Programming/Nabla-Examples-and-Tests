@@ -2,27 +2,31 @@
 // This file is part of the "Nabla Engine".
 // For conditions of distribution and use, see copyright notice in nabla.h
 
-#include "SimpleWindowedApplication.hpp"
-#include "nbl/application_templates/MonoAssetManagerAndBuiltinResourceApplication.hpp"
+
+#include "nbl/examples/examples.hpp"
 
 using namespace nbl;
-using namespace core;
-using namespace system;
-using namespace asset;
-using namespace video;
-using namespace ui;
+using namespace nbl::core;
+using namespace nbl::hlsl;
+using namespace nbl::system;
+using namespace nbl::asset;
+using namespace nbl::ui;
+using namespace nbl::video;
+using namespace nbl::examples;
 
 #include "app_resources/common.hlsl"
 #include "nbl/builtin/hlsl/bit.hlsl"
+
+
 
 // Defaults that match this example's image
 constexpr uint32_t WIN_W = 1280;
 constexpr uint32_t WIN_H = 720;
 
-class FFTBloomApp final : public examples::SimpleWindowedApplication, public application_templates::MonoAssetManagerAndBuiltinResourceApplication
+class FFTBloomApp final : public SimpleWindowedApplication, public BuiltinResourcesApplication
 {
-	using device_base_t = examples::SimpleWindowedApplication;
-	using asset_base_t = application_templates::MonoAssetManagerAndBuiltinResourceApplication;
+	using device_base_t = SimpleWindowedApplication;
+	using asset_base_t = BuiltinResourcesApplication;
 	using clock_t = std::chrono::steady_clock;
 
 	// Windowed App members
@@ -169,7 +173,7 @@ class FFTBloomApp final : public examples::SimpleWindowedApplication, public app
 		float32_t totalSizeReciprocal;
 	};
 
-	inline core::smart_refctd_ptr<video::IGPUShader> createShader(const char* includeMainName, const SShaderConstevalParameters& shaderConstants)
+	inline core::smart_refctd_ptr<IShader> createShader(const char* includeMainName, const SShaderConstevalParameters& shaderConstants)
 	{
 		// The annoying "const static member field must be initialized outside of struct" bug strikes again
 		std::ostringstream kernelHalfPixelSizeStream;
@@ -204,18 +208,17 @@ class FFTBloomApp final : public examples::SimpleWindowedApplication, public app
 
 
 
-		auto CPUShader = core::make_smart_refctd_ptr<ICPUShader>((prelude+"\n#include \"" + includeMainName + "\"\n").c_str(),
-																IShader::E_SHADER_STAGE::ESS_COMPUTE, 
+		auto HLSLShader = core::make_smart_refctd_ptr<IShader>((prelude+"\n#include \"" + includeMainName + "\"\n").c_str(),
 																IShader::E_CONTENT_TYPE::ECT_HLSL, 
 																includeMainName);
-		assert(CPUShader);
+		assert(HLSLShader);
 
 		#ifndef _NBL_DEBUG
 		ISPIRVOptimizer::E_OPTIMIZER_PASS optPasses = ISPIRVOptimizer::EOP_STRIP_DEBUG_INFO;
 		auto opt = make_smart_refctd_ptr<ISPIRVOptimizer>(std::span<ISPIRVOptimizer::E_OPTIMIZER_PASS>(&optPasses, 1));
-		return m_device->createShader({ CPUShader.get(), opt.get(), m_readCache.get(), m_writeCache.get()});
+		return m_device->compileShader({ HLSLShader.get(), opt.get(), m_readCache.get(), m_writeCache.get()});
 		#else 
-		return m_device->createShader({ CPUShader.get(), nullptr, m_readCache.get(), m_writeCache.get() });
+		return m_device->compileShader({ HLSLShader.get(), nullptr, m_readCache.get(), m_writeCache.get() });
 		#endif
 	}
 
@@ -223,6 +226,13 @@ public:
 	// Yay thanks to multiple inheritance we cannot forward ctors anymore
 	FFTBloomApp(const path& _localInputCWD, const path& _localOutputCWD, const path& _sharedInputCWD, const path& _sharedOutputCWD) :
 		system::IApplicationFramework(_localInputCWD, _localOutputCWD, _sharedInputCWD, _sharedOutputCWD) {}
+
+	virtual SPhysicalDeviceFeatures getPreferredDeviceFeatures() const override
+	{
+		auto retval = device_base_t::getPreferredDeviceFeatures();
+		retval.pipelineExecutableInfo = true;
+		return retval;
+	}
 
 	bool onAppInitialized(smart_refctd_ptr<ISystem>&& system) override
 	{
@@ -461,7 +471,7 @@ public:
 			assert(m_kerImageView);
 
 			// Going to need an IUtils to perform uploads/downloads
-			m_utils = make_smart_refctd_ptr<IUtilities>(smart_refctd_ptr(m_device), smart_refctd_ptr(m_logger));
+			m_utils = IUtilities::create(smart_refctd_ptr(m_device), smart_refctd_ptr(m_logger));
 
 			// Now convert uploads
 			// Get graphics queue for image transfer
@@ -548,7 +558,7 @@ public:
 
 			auto memReqs = outImg->getMemoryReqs();
 			memReqs.memoryTypeBits &= m_device->getPhysicalDevice()->getDeviceLocalMemoryTypeBits();
-			auto gpuMem = m_device->allocate(memReqs, outImg.get());
+			auto gpuMem = m_device->allocate(memReqs, { outImg.get() });
 
 			dstImgViewInfo.image = outImg;
 			dstImgViewInfo.subUsages = IImage::EUF_STORAGE_BIT | IImage::EUF_TRANSFER_SRC_BIT;
@@ -606,8 +616,8 @@ public:
 				auto colMemReqs = m_colMajorBuffer[i]->getMemoryReqs();
 				rowMemReqs.memoryTypeBits &= m_device->getPhysicalDevice()->getDeviceLocalMemoryTypeBits();
 				colMemReqs.memoryTypeBits &= m_device->getPhysicalDevice()->getDeviceLocalMemoryTypeBits();
-				auto gpuRowMem = m_device->allocate(rowMemReqs, m_rowMajorBuffer[i].get(), IDeviceMemoryAllocation::E_MEMORY_ALLOCATE_FLAGS::EMAF_DEVICE_ADDRESS_BIT);
-				auto gpuColMem = m_device->allocate(colMemReqs, m_colMajorBuffer[i].get(), IDeviceMemoryAllocation::E_MEMORY_ALLOCATE_FLAGS::EMAF_DEVICE_ADDRESS_BIT);
+				auto gpuRowMem = m_device->allocate(rowMemReqs, { m_rowMajorBuffer[i].get(), IDeviceMemoryAllocation::E_MEMORY_ALLOCATE_FLAGS::EMAF_DEVICE_ADDRESS_BIT });
+				auto gpuColMem = m_device->allocate(colMemReqs, { m_colMajorBuffer[i].get(), IDeviceMemoryAllocation::E_MEMORY_ALLOCATE_FLAGS::EMAF_DEVICE_ADDRESS_BIT });
 
 				m_rowMajorBufferAddress[i] = m_rowMajorBuffer[i].get()->getDeviceAddress();
 				m_colMajorBufferAddress[i] = m_colMajorBuffer[i].get()->getDeviceAddress();
@@ -676,7 +686,7 @@ public:
 
 					auto memReqs = kernelImg->getMemoryReqs();
 					memReqs.memoryTypeBits &= m_device->getPhysicalDevice()->getDeviceLocalMemoryTypeBits();
-					auto gpuMem = m_device->allocate(memReqs, kernelImg.get());
+					auto gpuMem = m_device->allocate(memReqs, { kernelImg.get() });
 
 					video::IGPUImageView::SCreationParams viewParams;
 					viewParams.flags = static_cast<video::IGPUImageView::E_CREATE_FLAGS>(0u);
@@ -709,7 +719,7 @@ public:
 			// Normalization shader needs this info
 			uint16_t secondAxisFFTHalfLengthLog2 = elementsPerInvocationLog2 + workgroupSizeLog2 - 1;
 			// Create shaders
-			smart_refctd_ptr<IGPUShader> shaders[3];
+			smart_refctd_ptr<IShader> shaders[3];
 			uint16_t2 kernelDimensions = { kerDim.width, kerDim.height };
 			SShaderConstevalParameters::SShaderConstevalParametersCreateInfo shaderConstevalInfo = { .useHalfFloats = m_useHalfFloats, .elementsPerInvocationLog2 = elementsPerInvocationLog2, .workgroupSizeLog2 = workgroupSizeLog2, .numWorkgroupsLog2 = secondAxisFFTHalfLengthLog2, .previousWorkgroupSizeLog2 = workgroupSizeLog2 };
 			SShaderConstevalParameters shaderConstevalParameters(shaderConstevalInfo);
@@ -722,16 +732,31 @@ public:
 			for (auto i = 0u; i < 3; i++)
 			{
 				params[i].layout = pipelineLayout.get();
-				params[i].shader.entryPoint = "main";
 				params[i].shader.shader = shaders[i].get();
+				params[i].shader.entryPoint = "main";
 				// Normalization doesn't require full subgroups
-				params[i].shader.requireFullSubgroups = bool(2-i);
-				params[i].shader.requiredSubgroupSize = static_cast<IGPUShader::SSpecInfo::SUBGROUP_SIZE>(hlsl::findMSB(deviceLimits.maxSubgroupSize));
+				params[i].cached.requireFullSubgroups = bool(2-i);
+				params[i].shader.requiredSubgroupSize = static_cast<IPipelineBase::SUBGROUP_SIZE>(hlsl::findMSB(deviceLimits.maxSubgroupSize));
+				if (m_device->getEnabledFeatures().pipelineExecutableInfo)
+				{
+					params[i].flags |= IGPUComputePipeline::SCreationParams::FLAGS::CAPTURE_STATISTICS;
+					params[i].flags |= IGPUComputePipeline::SCreationParams::FLAGS::CAPTURE_INTERNAL_REPRESENTATIONS;
+				}
 			}
-			
+
 			smart_refctd_ptr<IGPUComputePipeline> pipelines[3];
 			if(!m_device->createComputePipelines(nullptr, { params, 3 }, pipelines))
 				return logFail("Failed to create Compute Pipelines!\n");
+
+			if (m_device->getEnabledFeatures().pipelineExecutableInfo)
+			{
+				const char* kernelNames[] = {"Kernel First Axis FFT", "Kernel Second Axis FFT", "Kernel Spectrum Normalize"};
+				for (auto i = 0u; i < 3; i++)
+				{
+					auto report = system::to_string(pipelines[i]->getExecutableInfo());
+					m_logger->log("%s Pipeline Executable Report:\n%s", ILogger::ELL_PERFORMANCE, kernelNames[i], report.c_str());
+				}
+			}
 
 			// Push Constants - only need to specify BDAs here
 			PushConstantData pushConstants;
@@ -884,7 +909,7 @@ public:
 		uint16_t firstAxisFFTHalfLengthLog2;
 		uint16_t firstAxisFFTElementsPerInvocationLog2;
 		uint16_t firstAxisFFTWorkgroupSizeLog2;
-		smart_refctd_ptr<IGPUShader> shaders[3];
+		smart_refctd_ptr<IShader> shaders[3];
 		{
 			auto [elementsPerInvocationLog2, workgroupSizeLog2] = workgroup::fft::optimalFFTParameters(deviceLimits.maxOptimallyResidentWorkgroupInvocations, m_marginSrcDim.height, deviceLimits.maxSubgroupSize);
 			SShaderConstevalParameters::SShaderConstevalParametersCreateInfo shaderConstevalInfo = { .useHalfFloats = m_useHalfFloats, .elementsPerInvocationLog2 = elementsPerInvocationLog2, .workgroupSizeLog2 = workgroupSizeLog2 };
@@ -926,15 +951,30 @@ public:
 		IGPUComputePipeline::SCreationParams params[3] = {};
 		for (auto i = 0u; i < 3; i++) {
 			params[i].layout = pipelineLayout.get();
-			params[i].shader.entryPoint = "main";
 			params[i].shader.shader = shaders[i].get();
-			params[i].shader.requiredSubgroupSize = static_cast<IGPUShader::SSpecInfo::SUBGROUP_SIZE>(hlsl::findMSB(deviceLimits.maxSubgroupSize));
-			params[i].shader.requireFullSubgroups = true;
+			params[i].shader.entryPoint = "main";
+			params[i].shader.requiredSubgroupSize = static_cast<IPipelineBase::SUBGROUP_SIZE>(hlsl::findMSB(deviceLimits.maxSubgroupSize));
+			params[i].cached.requireFullSubgroups = true;
+			if (m_device->getEnabledFeatures().pipelineExecutableInfo)
+			{
+				params[i].flags |= IGPUComputePipeline::SCreationParams::FLAGS::CAPTURE_STATISTICS;
+				params[i].flags |= IGPUComputePipeline::SCreationParams::FLAGS::CAPTURE_INTERNAL_REPRESENTATIONS;
+			}
 		}
 
 		smart_refctd_ptr<IGPUComputePipeline> pipelines[3];
 		if (!m_device->createComputePipelines(nullptr, { params, 3 }, pipelines))
 			return logFail("Failed to create Compute Pipelines!\n");
+
+		if (m_device->getEnabledFeatures().pipelineExecutableInfo)
+		{
+			const char* imageNames[] = {"Image First Axis FFT", "FFT Convolve IFFT", "Image First Axis IFFT"};
+			for (auto i = 0u; i < 3; i++)
+			{
+				auto report = system::to_string(pipelines[i]->getExecutableInfo());
+				m_logger->log("%s Pipeline Executable Report:\n%s", ILogger::ELL_PERFORMANCE, imageNames[i], report.c_str());
+			}
+		}
 
 		m_firstAxisFFTPipeline = pipelines[0];
 		m_lastAxisFFT_convolution_lastAxisIFFTPipeline = pipelines[1];

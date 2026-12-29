@@ -3,18 +3,20 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 
-// I've moved out a tiny part of this example into a shared header for reuse, please open and read it.
-#include "nbl/application_templates/MonoDeviceApplication.hpp"
-#include "nbl/application_templates/MonoAssetManagerAndBuiltinResourceApplication.hpp"
+#include "nbl/examples/examples.hpp"
 
 #include "nbl/ext/ScreenShot/ScreenShot.h"
 
 
 using namespace nbl;
-using namespace core;
-using namespace system;
-using namespace asset;
-using namespace video;
+using namespace nbl::core;
+using namespace nbl::hlsl;
+using namespace nbl::system;
+using namespace nbl::asset;
+using namespace nbl::ui;
+using namespace nbl::video;
+using namespace nbl::examples;
+
 
 // Here we showcase the use of Graphics Queue only 
 // Steps we take in this example:
@@ -26,10 +28,10 @@ using namespace video;
 // - save the smallImg to disk
 // 
 // all without using IUtilities.
-class HelloGraphicsQueueApp final : public application_templates::MonoDeviceApplication, public application_templates::MonoAssetManagerAndBuiltinResourceApplication
+class HelloGraphicsQueueApp final : public application_templates::MonoDeviceApplication, public BuiltinResourcesApplication
 {
 		using device_base_t = application_templates::MonoDeviceApplication;
-		using asset_base_t = application_templates::MonoAssetManagerAndBuiltinResourceApplication;
+		using asset_base_t = BuiltinResourcesApplication;
 
 	public:
 		// Yay thanks to multiple inheritance we cannot forward ctors anymore.
@@ -79,7 +81,7 @@ class HelloGraphicsQueueApp final : public application_templates::MonoDeviceAppl
 				// you can simply constrain the memory requirements by AND-ing the type bits of the host visible memory types
 				reqs.memoryTypeBits &= m_physicalDevice->getHostVisibleMemoryTypeBits();
 
-				outputBufferAllocation = m_device->allocate(reqs, outputImageBuffer.get(), nbl::video::IDeviceMemoryAllocation::E_MEMORY_ALLOCATE_FLAGS::EMAF_NONE);
+				outputBufferAllocation = m_device->allocate(reqs, { outputImageBuffer.get(), nbl::video::IDeviceMemoryAllocation::E_MEMORY_ALLOCATE_FLAGS::EMAF_NONE });
 				if (!outputBufferAllocation.isValid())
 					return logFail("Failed to allocate Device Memory compatible with our GPU Buffer!\n");
 			}
@@ -377,7 +379,7 @@ class HelloGraphicsQueueApp final : public application_templates::MonoDeviceAppl
 			auto img = m_device->createImage(std::move(imgParams));
 
 			// Dedicated allocation for an image, no need to bind memory later.
-			auto allocation = m_device->allocate(img->getMemoryReqs(), img.get(), nbl::video::IDeviceMemoryAllocation::EMAF_NONE);
+			auto allocation = m_device->allocate(img->getMemoryReqs(), { img.get(), nbl::video::IDeviceMemoryAllocation::EMAF_NONE });
 			IDeviceMemoryAllocator::SAllocateInfo;
 			if (!allocation.isValid())
 			{

@@ -1,20 +1,13 @@
-#ifndef __NBL_THIS_EXAMPLE_COMMON_H_INCLUDED__
-#define __NBL_THIS_EXAMPLE_COMMON_H_INCLUDED__
+#ifndef _NBL_THIS_EXAMPLE_COMMON_H_INCLUDED_
+#define _NBL_THIS_EXAMPLE_COMMON_H_INCLUDED_
 
-#include <nabla.h>
-#include "nbl/asset/utils/CGeometryCreator.h"
 
-#include "SimpleWindowedApplication.hpp"
-#include "InputSystem.hpp"
-#include "CEventCallback.hpp"
-
-#include "CCamera.hpp"
-#include "SBasicViewParameters.hlsl"
-
-#include "geometry/creator/spirv/builtin/CArchive.h"
-#include "geometry/creator/spirv/builtin/builtinResources.h"
-
-#include "CGeomtryCreatorScene.hpp"
+#include "nbl/examples/examples.hpp"
+#include "nbl/ext/Cameras/CCameraMathUtilities.hpp"
+#include "nbl/ext/Cameras/CCameraMouseKeyboardController.hpp"
+#include "nbl/ext/Cameras/CCameraMouseKeyboardPresets.hpp"
+#include "nbl/ext/Cameras/CFPSCamera.hpp"
+#include "nbl/ext/Cameras/COrbitCamera.hpp"
 
 using namespace nbl;
 using namespace core;
@@ -24,6 +17,7 @@ using namespace asset;
 using namespace ui;
 using namespace video;
 using namespace scene;
-using namespace geometrycreator;
+using namespace nbl::examples;
+
 
 #endif // __NBL_THIS_EXAMPLE_COMMON_H_INCLUDED__

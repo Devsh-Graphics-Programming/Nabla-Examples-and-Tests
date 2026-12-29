@@ -12,3 +12,6 @@ compiled.spv
 *.pyc
 */.vscode/*
 */__main__.py
+tmp
+/tmp/rtSamples.bin
+/runtime/

@@ -1,6 +1,6 @@
 //#include "nbl/builtin/hlsl/memory_accessor.hlsl"
 
-#include "common.hlsl"
+#include "app_resources/common.hlsl"
 
 #include "nbl/builtin/hlsl/limits.hlsl"
 #include "nbl/builtin/hlsl/numbers.hlsl"
@@ -156,7 +156,7 @@ struct SharedAccessor
 };
 
 //
-#include "schedulers/mpmc.hlsl"
+#include "app_resources/schedulers/mpmc.hlsl"
 struct SubgroupCaps
 {
     NBL_CONSTEXPR_STATIC_INLINE bool shaderSubgroupArithmetic = true;
@@ -243,8 +243,8 @@ void WhittedTask::__impl_call()
             if (isGlass)
             {
                 const float32_t F0 = 0.08f;
-                float32_t fresnel = nbl_glsl_fresnel_dielectric_common(orientedEta*orientedEta,abs(NdotV));
-                newThroughput *= float16_t(fresnel);
+                float32_t glassFresnel = nbl_glsl_fresnel_dielectric_common(orientedEta*orientedEta,abs(NdotV));
+                newThroughput *= _static_cast<float16_t>(glassFresnel);
             }
             // push reflection ray
             {
@@ -272,7 +272,7 @@ void WhittedTask::__impl_call()
             contribution += throughput*color;
     }
     else // miss
-        contribution += throughput*(rayDir.y<0.f ? float16_t3(0.1,0.7,0.03):float16_t3(0.05,0.25,1.0));
+        contribution += throughput*(rayDir.y<0.f ? _static_cast<float16_t3>(float32_t3(0.1f,0.7f,0.03f)):_static_cast<float16_t3>(float32_t3(0.05f,0.25f,1.0f)));
 
     if (contribution.r+contribution.g+contribution.b<1.f/2047.f)
         return;
@@ -305,6 +305,7 @@ uint32_t3 gl_WorkGroupSize() {return uint32_t3(WorkgroupSizeX*WorkgroupSizeY,1,1
 }
 }
 [numthreads(WorkgroupSizeX*WorkgroupSizeY,1,1)]
+[shader("compute")]
 void main()
 {
     // manually push an explicit workload
