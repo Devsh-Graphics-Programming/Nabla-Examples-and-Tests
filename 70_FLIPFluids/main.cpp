@@ -11,7 +11,7 @@
 // TODO: why is it not in nabla.h ?
 #include "nbl/asset/metadata/CHLSLMetadata.h"
 #include "nbl/ext/Cameras/CFPSCamera.hpp"
-#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 using namespace nbl;
 using namespace nbl::core;
@@ -242,9 +242,9 @@ public:
 
         {
             float zNear = 0.1f, zFar = 10000.f;
-            core::vectorSIMDf cameraPosition(14, 8, 12);
-            core::vectorSIMDf cameraTarget(0, 0, 0);
-            cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix(core::radians(60.0f), float(WIN_WIDTH) / WIN_HEIGHT, zFar, zNear);
+            hlsl::float32_t3 cameraPosition(14, 8, 12);
+            hlsl::float32_t3 cameraTarget(0, 0, 0);
+            cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_WIDTH) / WIN_HEIGHT, zFar, zNear);
             const auto cameraEye = hlsl::float64_t3(cameraPosition.x, cameraPosition.y, cameraPosition.z);
             camera = core::make_smart_refctd_ptr<ext::cameras::CFPSCamera>(cameraEye, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpLeftHanded());
             if (!camera->setLookAt(cameraEye, hlsl::float64_t3(cameraTarget.x, cameraTarget.y, cameraTarget.z), hlsl::float64_t3(0.0, 1.0, 0.0)))
@@ -884,7 +884,7 @@ public:
 
     inline void workLoopBody() override
     {
-        const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+        const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 
         if (m_realFrameIx >= framesInFlight)
         {
@@ -956,10 +956,8 @@ public:
 
             auto modelMat = hlsl::math::linalg::promote_affine<4, 4, 3, 4>(modelMatrix);
 
-            const auto camPos64 = camera->getGimbal().getPosition();
-            const core::vector3df camPos(static_cast<float>(camPos64.x), static_cast<float>(camPos64.y), static_cast<float>(camPos64.z));
-
-            camPos.getAs4Values(camData.cameraPosition);
+            const hlsl::float32_t4 camPos(hlsl::float32_t3(camera->getGimbal().getPosition()), 0.f);
+            memcpy(camData.cameraPosition, &camPos[0], sizeof(camData.cameraPosition));
             memcpy(camData.MVP, &modelViewProjectionMatrix[0][0], sizeof(camData.MVP));
             memcpy(camData.M, &modelMat[0][0], sizeof(camData.M));
             memcpy(camData.V, &viewMatrix[0][0], sizeof(camData.V));

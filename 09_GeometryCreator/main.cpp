@@ -2,7 +2,7 @@
 // This file is part of the "Nabla Engine".
 // For conditions of distribution and use, see copyright notice in nabla.h
 
-#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "common.hpp"
 
@@ -363,9 +363,9 @@ class GeometryCreatorApp final : public MonoWindowApplication, public BuiltinRes
 			getTestPose(frame, cameraPosition, cameraTarget);
 			const auto aspectRatio = float(m_initialResolution.x) / m_initialResolution.y;
 			if (frame.handedness == ECameraHandedness::LeftHanded)
-				cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix<float>(core::radians(60.0f), aspectRatio, 10000.0f, 0.1f);
+				cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix<float>(hlsl::radians(60.0f), aspectRatio, 10000.0f, 0.1f);
 			else
-				cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix<float>(core::radians(60.0f), aspectRatio, 10000.0f, 0.1f);
+				cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix<float>(hlsl::radians(60.0f), aspectRatio, 10000.0f, 0.1f);
 
 			if (rig == ECameraRig::FPS)
 			{
@@ -404,8 +404,8 @@ class GeometryCreatorApp final : public MonoWindowApplication, public BuiltinRes
 			{
 				if (ev.type==nbl::ui::SMouseEvent::EET_SCROLL && m_renderer)
 				{
-					gcIndex += int16_t(core::sign(ev.scrollEvent.verticalScroll));
-					gcIndex = core::clamp(gcIndex,0ull,m_renderer->getGeometries().size()-1);
+					gcIndex += int16_t(hlsl::sign(ev.scrollEvent.verticalScroll));
+					gcIndex = hlsl::clamp<uint16_t>(gcIndex,0u,m_renderer->getGeometries().size()-1);
 				}
 			}
 		}

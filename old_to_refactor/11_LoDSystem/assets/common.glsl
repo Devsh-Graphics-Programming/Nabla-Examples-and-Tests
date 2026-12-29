@@ -8,7 +8,7 @@
 #ifdef __cplusplus
 #define uint uint32_t
 #define vec3 struct{float comp[3];}
-#define mat4 nbl::core::matrix4SIMD
+#define mat4 nbl::hlsl::float32_t4x4
 #endif
 struct PerViewPerInstance_t
 {

@@ -179,7 +179,7 @@ private:
 			allocDataSoA.reset();
 
 			// randomly how many addresses we should deallocate (but obvs less than all allocated) NOTE: must pick number less than `traits::max_multi_free`
-			const uint32_t addressesToFreeUpperBound = min(Traits::maxMultiOps, results.size());
+			const uint32_t addressesToFreeUpperBound = hlsl::min<uint32_t>(Traits::maxMultiOps, results.size());
 			const uint32_t addressesToFreeCnt = rng.getRandomNumber(0u, addressesToFreeUpperBound);
 
 			auto it = results.end();

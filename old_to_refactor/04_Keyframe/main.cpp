@@ -3,7 +3,8 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 
 using namespace nbl;
 using namespace core;
@@ -63,16 +64,18 @@ int main()
 				asset::ICPUSkeleton::joint_id_t parentJointIDs[] = { asset::ICPUSkeleton::invalid_joint_id,0u };
 				memcpy(parentIDs.buffer->getPointer(),parentJointIDs,sizeof(parentJointIDs));
 			}
-			defaultTransforms.buffer = core::make_smart_refctd_ptr<asset::ICPUBuffer>(sizeof(matrix3x4SIMD)*kJointCount);
-			inverseBindPoses.buffer = core::make_smart_refctd_ptr<asset::ICPUBuffer>(sizeof(matrix3x4SIMD)*kJointCount);
+			defaultTransforms.buffer = core::make_smart_refctd_ptr<asset::ICPUBuffer>(sizeof(hlsl::float32_t3x4)*kJointCount);
+			inverseBindPoses.buffer = core::make_smart_refctd_ptr<asset::ICPUBuffer>(sizeof(hlsl::float32_t3x4)*kJointCount);
 			{
-				auto* dftTransforms = reinterpret_cast<matrix3x4SIMD*>(defaultTransforms.buffer->getPointer());
-				auto* invBindPoses = reinterpret_cast<matrix3x4SIMD*>(inverseBindPoses.buffer->getPointer());
+				auto* dftTransforms = reinterpret_cast<hlsl::float32_t3x4*>(defaultTransforms.buffer->getPointer());
+				auto* invBindPoses = reinterpret_cast<hlsl::float32_t3x4*>(inverseBindPoses.buffer->getPointer());
 				for (auto i=0u; i<kJointCount; i++)
 				{
-					dftTransforms[i] = matrix3x4SIMD();
-					dftTransforms[i].setTranslation(core::vectorSIMDf(0.f,float(i)*2.f-1.f,0.f));
-					dftTransforms[i].getInverse(invBindPoses[i]);
+					const hlsl::float32_t3 offset(0.f, float(i) * 2.f - 1.f, 0.f);
+					dftTransforms[i] = hlsl::float32_t3x4(1.f);
+					invBindPoses[i] = hlsl::float32_t3x4(1.f);
+					hlsl::math::linalg::setTranslation(dftTransforms[i], offset);
+					hlsl::math::linalg::setTranslation(invBindPoses[i], -offset);
 				}
 			}
 			jointAABBs.buffer = core::make_smart_refctd_ptr<asset::ICPUBuffer>(sizeof(aabbox3df)*kJointCount);
@@ -140,7 +143,7 @@ int main()
         };
 		asset::SBufferBinding<asset::ICPUBuffer> indexBinding{0u,core::make_smart_refctd_ptr<asset::CCustomAllocatorCPUBuffer<core::null_allocator<uint8_t>>>(sizeof(indices_indexed16),indices_indexed16,core::adopt_memory)};
 			
-		asset::SPushConstantRange range[1] = {asset::ISpecializedShader::ESS_VERTEX,0u,sizeof(core::matrix4SIMD)};
+		asset::SPushConstantRange range[1] = {asset::ISpecializedShader::ESS_VERTEX,0u,sizeof(hlsl::float32_t4x4)};
 
 		auto createSpecializedShaderFromSource = [=](const char* source, asset::ISpecializedShader::E_SHADER_STAGE stage)
 		{
@@ -200,8 +203,8 @@ int main()
 	//! we want to move around the scene and view it from different angles
 	scene::ICameraSceneNode* camera = smgr->addCameraSceneNodeFPS(0,100.0f,0.001f);
 
-	camera->setPosition(core::vector3df(-4,0,0));
-	camera->setTarget(core::vector3df(0,0,0));
+	camera->setPosition(hlsl::float32_t3(-4,0,0));
+	camera->setTarget(hlsl::float32_t3(0,0,0));
 	camera->setNearValue(0.01f);
 	camera->setFarValue(10.0f);
 
@@ -214,12 +217,12 @@ int main()
         //! This animates (moves) the camera and sets the transforms
 		camera->OnAnimate(std::chrono::duration_cast<std::chrono::milliseconds>(device->getTimer()->getTime()).count());
 		camera->render();
-		core::matrix4SIMD mvp = camera->getConcatenatedMatrix();
+		hlsl::float32_t4x4 mvp = camera->getConcatenatedMatrix();
 
         //! Stress test for memleaks aside from demo how to create meshes that live on the GPU RAM
         {
 			driver->bindGraphicsPipeline(gpumb->getPipeline());
-			driver->pushConstants(gpumb->getPipeline()->getLayout(), asset::ISpecializedShader::ESS_VERTEX, 0u, sizeof(core::matrix4SIMD), mvp.pointer());
+			driver->pushConstants(gpumb->getPipeline()->getLayout(), asset::ISpecializedShader::ESS_VERTEX, 0u, sizeof(hlsl::float32_t4x4), &mvp[0][0]);
 			driver->drawMeshBuffer(gpumb.get());
         }
 		driver->endScene();

@@ -3,7 +3,11 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/transform.hlsl"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include "nbl/builtin/hlsl/surface_transform.h"
 
 #include "nbl/ext/DebugDraw/CDraw3DLine.h"
 #include "../common/CommonAPI.h"
@@ -159,12 +163,12 @@ public:
 				});
 		}
 
-		matrix4SIMD proj = matrix4SIMD::concatenateBFollowedByAPrecisely(
-			video::ISurface::getSurfaceTransformationMatrix(sc->getPreTransform()),
-			matrix4SIMD::buildProjectionMatrixPerspectiveFovRH(core::radians(90.0f), video::ISurface::getTransformedAspectRatio(sc->getPreTransform(), WIN_W, WIN_H), 0.01, 100)
-		);
-		matrix3x4SIMD view = matrix3x4SIMD::buildCameraLookAtMatrixRH(core::vectorSIMDf(0, 0, -10), core::vectorSIMDf(0, 0, 0), core::vectorSIMDf(0, 1, 0));
-		auto viewProj = matrix4SIMD::concatenateBFollowedByA(proj, matrix4SIMD(view));
+		const auto preTransform = sc->getPreTransform();
+		const float aspect = hlsl::SurfaceTransform::transformedAspectRatio(preTransform, hlsl::uint16_t2(WIN_W, WIN_H));
+		const auto surface = hlsl::math::linalg::promote_affine<4, 4>(hlsl::SurfaceTransform::transformMatrix(preTransform));
+		const auto proj = hlsl::math::thin_lens::rhPerspectiveFovMatrix(hlsl::radians(90.f), aspect, 0.01f, 100.f);
+		const auto view = hlsl::math::linalg::rhLookAt(hlsl::float32_t3(0, 0, -10), hlsl::float32_t3(0.f), hlsl::float32_t3(0, 1, 0));
+		const auto viewProj = hlsl::math::linalg::promoted_mul(hlsl::mul(surface, proj), view);
 		
 		m_draw3DLine->setData(viewProj, lines);
 		core::smart_refctd_ptr<video::IGPUFence> fence;

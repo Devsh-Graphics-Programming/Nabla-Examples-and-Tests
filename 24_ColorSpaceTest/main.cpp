@@ -410,10 +410,10 @@ class ColorSpaceTestSampleApp final : public SimpleWindowedApplication, public B
 								if (inRegion->imageSubresource.mipLevel == 0) // override 0th level
 								{
 									// all of that is valid because input comes from loaders hence is EIR_FLATTEN_FULL_EXTENT & tightly packed
-									const auto quarterWidth = core::max(inRegion->imageExtent.width / 4, 1u);
-									const auto quarterHeight = core::max(inRegion->imageExtent.height / 4, 1u);
+									const auto quarterWidth = hlsl::max(inRegion->imageExtent.width / 4, 1u);
+									const auto quarterHeight = hlsl::max(inRegion->imageExtent.height / 4, 1u);
 									const auto texelBlockInfo = asset::TexelBlockInfo(inImageParams.format);
-									const auto imageExtentsInBlocks = texelBlockInfo.convertTexelsToBlocks(core::vector3du32_SIMD(inRegion->imageExtent.width, inRegion->imageExtent.height, inRegion->imageExtent.depth));
+									const auto imageExtentsInBlocks = texelBlockInfo.convertTexelsToBlocks(hlsl::uint32_t3(inRegion->imageExtent.width, inRegion->imageExtent.height, inRegion->imageExtent.depth));
 
 									auto emplaceNewRegion = [&](uint32_t offsetMultiplier)
 										{
@@ -424,7 +424,7 @@ class ColorSpaceTestSampleApp final : public SimpleWindowedApplication, public B
 											newRegion.imageOffset.x = quarterWidth * offsetMultiplier;
 											newRegion.imageOffset.y = quarterHeight * offsetMultiplier;
 											newRegion.imageOffset.z = 0u;
-											auto offsetInBlocks = texelBlockInfo.convertTexelsToBlocks(core::vector3du32_SIMD(newRegion.imageOffset.x, newRegion.imageOffset.y, newRegion.imageOffset.z));
+											auto offsetInBlocks = texelBlockInfo.convertTexelsToBlocks(hlsl::uint32_t3(newRegion.imageOffset.x, newRegion.imageOffset.y, newRegion.imageOffset.z));
 											newRegion.bufferOffset = (offsetInBlocks.y * imageExtentsInBlocks.x + offsetInBlocks.x) * texelBlockInfo.getBlockByteSize();
 											newRegion.bufferRowLength = inRegion->imageExtent.width;
 											newRegion.bufferImageHeight = inRegion->imageExtent.height;
@@ -472,8 +472,8 @@ class ColorSpaceTestSampleApp final : public SimpleWindowedApplication, public B
 
 								if (inRegion->imageSubresource.mipLevel == 0) // add overlay region
 								{
-									const auto halfWidth = core::max(inRegion->imageExtent.width / 2, 1u);
-									const auto halfHeight = core::max(inRegion->imageExtent.height / 2, 1u);
+									const auto halfWidth = hlsl::max(inRegion->imageExtent.width / 2, 1u);
+									const auto halfHeight = hlsl::max(inRegion->imageExtent.height / 2, 1u);
 
 									auto& newRegion = newRegions.emplace_back() = *inRegion;
 									newRegion.bufferRowLength = inRegion->imageExtent.width;
@@ -630,7 +630,7 @@ class ColorSpaceTestSampleApp final : public SimpleWindowedApplication, public B
 				else
 				{
 					// framesInFlight: ensuring safe execution of command buffers and acquires, `framesInFlight` only affect semaphore waits, don't use this to index your resources because it can change with swapchain recreation.
-					const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+					const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 					// We block for semaphores for 2 reasons here:
 						// A) Resource: Can't use resource like a command buffer BEFORE previous use is finished! [MaxFramesInFlight]
 						// B) Acquire: Can't have more acquires in flight than a certain threshold returned by swapchain or your surface helper class. [MaxAcquiresInFlight]
@@ -740,7 +740,7 @@ class ColorSpaceTestSampleApp final : public SimpleWindowedApplication, public B
 					const auto imageExtent = params.extent;
 					push_constants_t pc;
 					{
-						const float realLayers = core::max(params.arrayLayers,imageExtent.depth);
+						const float realLayers = hlsl::max(params.arrayLayers,imageExtent.depth);
 						pc.grid.x = ceil(sqrt(realLayers));
 						pc.grid.y = ceil(realLayers/float(pc.grid.x));
 					}

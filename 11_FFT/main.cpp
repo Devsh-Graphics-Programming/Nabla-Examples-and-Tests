@@ -132,7 +132,7 @@ public:
 		// there is also a requirement to bind buffers at offsets which have a certain alignment. Memory binding to Buffers and Images also has those.
 		// We'll align to max of coherent atom size even if the memory is coherent,
 		// and we also need to take into account BDA shader loads need to be aligned to the type being loaded.
-		m_alignment = core::max(deviceLimits.nonCoherentAtomSize, alignof(float));
+		m_alignment = hlsl::max<uint32_t>(deviceLimits.nonCoherentAtomSize, alignof(float));
 
 		// Semaphor used here to know the FFT is done before download
 		m_timeline = m_device->createSemaphore(semaphorValue);

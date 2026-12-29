@@ -3,7 +3,8 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/examples/common/SharedExponentRGB.hpp"
 #include <iostream>
 #include <cstdio>
 
@@ -28,9 +29,9 @@ enum E_SSBO
 #include "nbl/nblpack.h"
 struct alignas(16) SShaderStorageBufferObject
 {
-    core::vector4df_SIMD rgb[MAX_TEST_RGB_VALUES]; //! buffer generated and filled on cpp side
-    core::vector4df_SIMD rgb_cpp_decoded[MAX_TEST_RGB_VALUES];
-    core::vector4df_SIMD rgb_glsl_decoded[MAX_TEST_RGB_VALUES];
+    hlsl::float32_t4 rgb[MAX_TEST_RGB_VALUES]; //! buffer generated and filled on cpp side
+    hlsl::float32_t4 rgb_cpp_decoded[MAX_TEST_RGB_VALUES];
+    hlsl::float32_t4 rgb_glsl_decoded[MAX_TEST_RGB_VALUES];
 
     uint64_t rgb_cpp_encoded[MAX_TEST_RGB_VALUES];
     uint64_t rgb_glsl_encoded[MAX_TEST_RGB_VALUES];
@@ -102,7 +103,7 @@ int main()
             return randomBool ? distribution_range1(generator) : distribution_range2(generator);
         };
       
-        return core::vector4df_SIMD(getRandomValue(), getRandomValue(), getRandomValue());
+        return hlsl::float32_t4(getRandomValue(), getRandomValue(), getRandomValue(), 0.f);
     };
 
     SShaderStorageBufferObject ssbo;
@@ -110,12 +111,9 @@ int main()
         for (size_t i = 0; i < MAX_TEST_RGB_VALUES; ++i)
         {
             const auto& rgb = ssbo.rgb[i] = getRandomRGB();
-            const auto& encoded = ssbo.rgb_cpp_encoded[i] = rgb32f_to_rgb18e7s3(rgb.x, rgb.y, rgb.z);
-            const auto& decoded = ssbo.rgb_cpp_decoded[i] = [&]()
-            {
-                const auto& rgb32f = rgb18e7s3_to_rgb32f(encoded);
-                return core::vector4df_SIMD(rgb32f.x, rgb32f.y, rgb32f.z);
-            }();
+            const auto encoded = nbl::examples::RGB18E7S3::encode(hlsl::float32_t3(rgb));
+            ssbo.rgb_cpp_encoded[i] = encoded;
+            ssbo.rgb_cpp_decoded[i] = hlsl::float32_t4(nbl::examples::RGB18E7S3::decode(encoded), 0.f);
         }
     }
 

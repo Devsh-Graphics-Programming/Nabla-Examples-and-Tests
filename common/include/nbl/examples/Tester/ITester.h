@@ -1,16 +1,16 @@
 #ifndef _NBL_COMMON_I_TESTER_INCLUDED_
 #define _NBL_COMMON_I_TESTER_INCLUDED_
 
-#include <nabla.h>
-#include <nbl/system/to_string.h>
+#include "nabla.h"
+#include "nbl/system/to_string.h"
 #include <ranges>
-#include <nbl/builtin/hlsl/approx/abs_rel.hlsl>
-#include <nbl/builtin/hlsl/approx/max_error.hlsl>
-#include <nbl/builtin/hlsl/utils/elementwise.hlsl>
+#include "nbl/builtin/hlsl/approx/abs_rel.hlsl"
+#include "nbl/builtin/hlsl/approx/max_error.hlsl"
+#include "nbl/builtin/hlsl/utils/elementwise.hlsl"
 
 using namespace nbl;
 
-#include <nbl/builtin/hlsl/ieee754.hlsl>
+#include "nbl/builtin/hlsl/ieee754.hlsl"
 
 template<typename InputTestValues, typename TestResults, typename TestExecutor>
 class ITester
@@ -276,7 +276,7 @@ class ITester
       const uint32_t dispatchSizeX = m_testBatchCount;
       m_cmdbuf->reset(video::IGPUCommandBuffer::RESET_FLAGS::NONE);
       m_cmdbuf->begin(video::IGPUCommandBuffer::USAGE::NONE);
-      m_cmdbuf->beginDebugMarker("test", core::vector4df_SIMD(0, 1, 0, 1));
+      m_cmdbuf->beginDebugMarker("test", hlsl::float32_t4(0.f, 1.f, 0.f, 1.f));
       m_cmdbuf->bindComputePipeline(m_pipeline.get());
       m_cmdbuf->bindDescriptorSets(nbl::asset::EPBP_COMPUTE, m_pplnLayout.get(), 0, 1, &m_ds.get());
       m_cmdbuf->dispatch(dispatchSizeX, 1, 1);

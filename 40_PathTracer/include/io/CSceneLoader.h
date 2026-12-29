@@ -5,6 +5,7 @@
 #define _NBL_THIS_EXAMPLE_C_SCENE_LOADER_H_INCLUDED_
 
 
+#include "nbl/builtin/hlsl/limits.hlsl"
 #include "nabla.h"
 #include "nbl/builtin/hlsl/cpp_compat/promote.hlsl"
 
@@ -182,8 +183,8 @@ class CSceneLoader : public core::IReferenceCounted, public core::InterfaceUnmov
 					float nearClip;
 					float farClip;
 					//
-					float cascadeLuminanceBase = core::nan<float>();
-					float cascadeLuminanceStart = core::nan<float>();
+					float cascadeLuminanceBase = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
+					float cascadeLuminanceStart = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 					//
 					uint16_t hideEnvironment : 1 = false;
 					uint16_t russianRouletteDepth : 15 = 0x7fffu;
@@ -220,16 +221,16 @@ class CSceneLoader : public core::IReferenceCounted, public core::InterfaceUnmov
 					SPostProcess postProc = {};
 					// even though spherical can't rotate, the preview camera can
 					hlsl::float32_t3 up = {};
-					float rotateSpeed = core::nan<float>();
+					float rotateSpeed = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 					union
 					{
 						struct SZoomable // spherical can't zoom
 						{
-							float speed = core::nan<float>();
+							float speed = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 						} zoomable = {};
 					};
 					//
-					float moveSpeed = core::nan<float>();
+					float moveSpeed = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 					//
 					uint32_t samplesNeeded = 0u;
 					float kappa = 0.f;

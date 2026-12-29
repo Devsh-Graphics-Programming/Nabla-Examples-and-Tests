@@ -5,7 +5,7 @@
 
 #include "nbl/examples/examples.hpp"
 
-#include <nabla.h>
+#include "nabla.h"
 #include <iostream>
 #include <cstdio>
 #include <assert.h>
@@ -15,7 +15,7 @@
 #include "app_resources/benchmark/common.hlsl"
 #include "nbl/builtin/hlsl/ieee754.hlsl"
 
-#include <nbl\builtin\hlsl\math\quadrature\gauss_legendre\gauss_legendre.hlsl>
+#include "nbl/builtin/hlsl/math/quadrature/gauss_legendre/gauss_legendre.hlsl"
 
 
 using namespace nbl::core;
@@ -403,7 +403,7 @@ private:
             // record command buffer
             m_cmdbuf->reset(IGPUCommandBuffer::RESET_FLAGS::NONE);
             m_cmdbuf->begin(IGPUCommandBuffer::USAGE::NONE);
-            m_cmdbuf->beginDebugMarker("emulated_float64_t compute dispatch", vectorSIMDf(0, 1, 0, 1));
+            m_cmdbuf->beginDebugMarker("emulated_float64_t compute dispatch", float32_t4(0.f, 1.f, 0.f, 1.f));
             m_cmdbuf->bindComputePipeline(m_pipeline.get());
             m_cmdbuf->bindDescriptorSets(nbl::asset::EPBP_COMPUTE, m_pplnLayout.get(), 0, 1, &m_ds.get());
             m_cmdbuf->pushConstants(m_pplnLayout.get(), IShader::E_SHADER_STAGE::ESS_COMPUTE, 0, sizeof(PushConstants), &m_pushConstants);
@@ -1144,7 +1144,7 @@ private:
         void recordCmdBuff()
         {
             m_cmdbuf->begin(IGPUCommandBuffer::USAGE::SIMULTANEOUS_USE_BIT);
-            m_cmdbuf->beginDebugMarker("emulated_float64_t compute dispatch", vectorSIMDf(0, 1, 0, 1));
+            m_cmdbuf->beginDebugMarker("emulated_float64_t compute dispatch", float32_t4(0.f, 1.f, 0.f, 1.f));
             m_cmdbuf->bindComputePipeline(m_pipeline.get());
             m_cmdbuf->bindDescriptorSets(nbl::asset::EPBP_COMPUTE, m_pplnLayout.get(), 0, 1, &m_ds.get());
             m_cmdbuf->pushConstants(m_pplnLayout.get(), IShader::E_SHADER_STAGE::ESS_COMPUTE, 0, sizeof(BenchmarkPushConstants), &m_pushConstants);

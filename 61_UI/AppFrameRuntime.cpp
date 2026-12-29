@@ -18,7 +18,7 @@ bool App::waitForInflightFrameSlot()
 
 uint32_t App::getFramesInFlight() const
 {
-	return core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+	return hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 }
 
 std::optional<SFrameSubmissionContext> App::tryBuildFrameSubmissionContext()

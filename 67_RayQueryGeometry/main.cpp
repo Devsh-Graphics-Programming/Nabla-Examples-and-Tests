@@ -2,7 +2,7 @@
 // This file is part of the "Nabla Engine".
 // For conditions of distribution and use, see copyright notice in nabla.h
 #include "common.hpp"
-#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 #include "nbl/this_example/builtin/build/spirv/keys.hpp"
 
 class RayQueryGeometryApp final : public SimpleWindowedApplication, public BuiltinResourcesApplication
@@ -198,9 +198,9 @@ class RayQueryGeometryApp final : public SimpleWindowedApplication, public Built
 
 			// camera
 			{
-				core::vectorSIMDf cameraPosition(-5.81655884, 2.58630896, -4.23974705);
-				core::vectorSIMDf cameraTarget(-0.349590302, -0.213266611, 0.317821503);
-				cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix(core::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.0f);
+				hlsl::float32_t3 cameraPosition(-5.81655884, 2.58630896, -4.23974705);
+				hlsl::float32_t3 cameraTarget(-0.349590302, -0.213266611, 0.317821503);
+				cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.0f);
 				const auto cameraEye = hlsl::float64_t3(cameraPosition.x, cameraPosition.y, cameraPosition.z);
 				camera = core::make_smart_refctd_ptr<ext::cameras::CFPSCamera>(cameraEye, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpLeftHanded());
 				if (!camera->setLookAt(cameraEye, hlsl::float64_t3(cameraTarget.x, cameraTarget.y, cameraTarget.z), hlsl::float64_t3(0.0, 1.0, 0.0)))
@@ -227,7 +227,7 @@ class RayQueryGeometryApp final : public SimpleWindowedApplication, public Built
 		{
 			const auto resourceIx = m_realFrameIx % MaxFramesInFlight;
 
-			const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+			const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 
 			if (m_realFrameIx >= framesInFlight)
 			{
@@ -324,9 +324,7 @@ class RayQueryGeometryApp final : public SimpleWindowedApplication, public Built
 			SPushConstants pc;
 			pc.geometryInfoBuffer = geometryInfoBuffer->getDeviceAddress();
 
-			const auto camPos64 = camera->getGimbal().getPosition();
-			const core::vector3df camPos(static_cast<float>(camPos64.x), static_cast<float>(camPos64.y), static_cast<float>(camPos64.z));
-			pc.camPos = { camPos.X, camPos.Y, camPos.Z };
+			pc.camPos = hlsl::float32_t3(camera->getGimbal().getPosition());
 			pc.invMVP = invModelViewProjectionMatrix;
 
 			pc.scaleNDC = { 2.f / WIN_W, -2.f / WIN_H };

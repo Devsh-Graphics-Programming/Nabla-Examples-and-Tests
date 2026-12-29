@@ -6,7 +6,7 @@
 	#define int int32_t
 	#define uint uint32_t
 	struct vec2 {float x,y;};
-	#define mat3 nbl::core::matrix3x4SIMD
+	#define mat3 nbl::hlsl::float32_t3x4
 #endif
 struct CommonPushConstants
 {

@@ -2,6 +2,7 @@
 // This file is part of the "Nabla Engine".
 // For conditions of distribution and use, see copyright notice in nabla.h
 #define _NBL_THIS_EXAMPLE_C_SCENE_LOADER_CPP_
+#include "nbl/builtin/hlsl/limits.hlsl"
 #include "io/CSceneLoader.h"
 
 #include "nbl/builtin/hlsl/approx/abs_rel.hlsl"
@@ -320,7 +321,7 @@ auto CSceneLoader::load(SLoadParams&& _params) -> SLoadResult
 							// max 1/4 circle
 							if (!(halfWidth>0.f && halfHeight>0.f))
 							{
-								ndc[1][1] = core::nan<float>();
+								ndc[1][1] = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 								logger.log("Sensor %s (%d-th in XML) had a Field of View of %f degrees!",ILogger::ELL_ERROR,id,i,persp.fov);
 								break;
 							}
@@ -348,7 +349,7 @@ auto CSceneLoader::load(SLoadParams&& _params) -> SLoadResult
 						ndc[1] = promote<float32_t3>(0);
 						break;
 					default:
-						ndc[0][0] = core::nan<float>();
+						ndc[0][0] = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 						break;
 				}
 				if (hlsl::isnan(ndc[0][0]))

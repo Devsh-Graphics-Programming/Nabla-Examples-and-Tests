@@ -3,7 +3,9 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 
 #include <iostream>
 #include <cstdio>
@@ -334,7 +336,7 @@ class GLTFApp : public ApplicationBase
 				{
 					pivotNodesRange.offset = allNodes.size();
 
-					core::vector<core::matrix3x4SIMD> relativeTransforms;
+					core::vector<hlsl::float32_t3x4> relativeTransforms;
 					for (auto k=0u; k<modelInstanceCounts.size(); k++)
 					for (auto j=0u; j<modelInstanceCounts[k].size(); j++)
 					for (auto i=0u; i<modelInstanceCounts[k][j]; i++)
@@ -345,7 +347,7 @@ class GLTFApp : public ApplicationBase
 						key.instanceID = i;
 						modelSkinInstanceInstance2NodeID[key.keyval] = allNodes.size();
 						allNodes.push_back(scene::ITransformTree::invalid_node);
-						relativeTransforms.emplace_back().setTranslation(core::vectorSIMDf(i,j,k)*2.1f*modelSpacing);
+						hlsl::math::linalg::setTranslation(relativeTransforms.emplace_back(1.f), hlsl::float32_t3(i, j, k) * 2.1f * modelSpacing);
 					}
 					pivotNodesRange.size = allNodes.size()-pivotNodesRange.offset;
 
@@ -795,9 +797,9 @@ class GLTFApp : public ApplicationBase
 				}
 			}
 #endif
-			core::vectorSIMDf cameraPosition(-0.5, 0, 0);
-			matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.01f, 10000.0f);
-			camera = Camera(cameraPosition, core::vectorSIMDf(0, 0, 0), projectionMatrix, 0.4f, 1.f);
+			hlsl::float32_t3 cameraPosition(-0.5, 0, 0);
+			hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.01f, 10000.0f);
+			camera = Camera(cameraPosition, hlsl::float32_t3(0, 0, 0), projectionMatrix, 0.4f, 1.f);
 			auto lastTime = std::chrono::system_clock::now();
 
 			
@@ -968,24 +970,19 @@ class GLTFApp : public ApplicationBase
 
 
 #if 0
-			core::matrix3x4SIMD modelMatrix;
-			modelMatrix.setTranslation(nbl::core::vectorSIMDf(0, 0, 0, 0));
-			modelMatrix.setRotation(quaternion(0, 0, 0));
+			hlsl::float32_t3x4 modelMatrix(1.f);
 
-			core::matrix3x4SIMD modelViewMatrix = core::concatenateBFollowedByA(viewMatrix, modelMatrix);
-			core::matrix4SIMD modelViewProjectionMatrix = core::concatenateBFollowedByA(viewProjectionMatrix, modelMatrix);
+			hlsl::float32_t3x4 modelViewMatrix = hlsl::math::linalg::promoted_mul(viewMatrix, modelMatrix);
+			hlsl::float32_t4x4 modelViewProjectionMatrix = hlsl::math::linalg::promoted_mul(viewProjectionMatrix, modelMatrix);
 
-			core::matrix3x4SIMD normalMatrix;
-			modelViewMatrix.getSub3x3InverseTranspose(normalMatrix);
+			const auto normalMatrix = hlsl::math::linalg::promote_affine<3, 4>(hlsl::transpose(hlsl::inverse(hlsl::float32_t3x3(modelViewMatrix))));
 
-			/*
-				Camera data is shared between all meshes
-			*/
+			/* Camera data is shared between all meshes */
 
 			SBasicViewParameters uboData;
-			memcpy(uboData.MVP, modelViewProjectionMatrix.pointer(), sizeof(uboData.MVP));
-			memcpy(uboData.MV, modelViewMatrix.pointer(), sizeof(uboData.MV));
-			memcpy(uboData.NormalMat, normalMatrix.pointer(), sizeof(uboData.NormalMat));
+			memcpy(uboData.MVP, &modelViewProjectionMatrix[0][0], sizeof(uboData.MVP));
+			memcpy(uboData.MV, &modelViewMatrix[0][0], sizeof(uboData.MV));
+			memcpy(uboData.NormalMat, &normalMatrix[0][0], sizeof(uboData.NormalMat));
 
 			commandBuffer->updateBuffer(gpuubo.get(), 0ull, sizeof(uboData), &uboData);
 
@@ -1016,8 +1013,8 @@ class GLTFApp : public ApplicationBase
 			{
 				scene::ITransformTreeManager::DebugPushConstants pc;
 				pc.viewProjectionMatrix = viewProjectionMatrix;
-				pc.lineColor.set(0.f,1.f,0.f,1.f);
-				pc.aabbColor.set(0.f,0.f,1.f,1.f);
+				pc.lineColor = hlsl::float32_t4(0.f, 1.f, 0.f, 1.f);
+				pc.aabbColor = hlsl::float32_t4(0.f, 0.f, 1.f, 1.f);
 				transformTreeManager->debugDraw(
 					commandBuffer.get(),ttDebugDrawPipeline.get(),transformTree.get(),ttmDescriptorSets.debugDraw.get(),
 					{pivotNodesRange.offset,pivotNodesRange.buffer},iotaBinding,pc,pivotNodesRange.size/sizeof(scene::ITransformTree::node_t)
@@ -1026,8 +1023,8 @@ class GLTFApp : public ApplicationBase
 			{
 				scene::ISkinInstanceCacheManager::DebugPushConstants pc;
 				pc.viewProjectionMatrix = viewProjectionMatrix;
-				pc.lineColor.set(0.f,1.f,0.f,1.f);
-				pc.aabbColor.set(1.f,0.f,0.f);
+				pc.lineColor = hlsl::float32_t4(0.f, 1.f, 0.f, 1.f);
+				pc.aabbColor = hlsl::float32_t4(1.f, 0.f, 0.f, 0.f);
 				pc.skinCount = totalDrawInstances;
 				sicManager->debugDraw(commandBuffer.get(),sicDebugDrawPipeline.get(),skinInstanceCache.get(),sicDescriptorSets.debugDraw.get(),pc,totalJointInstances);
 			}
@@ -1088,7 +1085,7 @@ class GLTFApp : public ApplicationBase
 		uint32_t totalDrawInstances;
 		uint32_t totalJointInstances;
 
-		Camera camera = Camera(vectorSIMDf(0, 0, 0), vectorSIMDf(0, 0, 0), matrix4SIMD());
+		Camera camera = Camera(hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 0, 0), hlsl::float32_t4x4(1.f));
 		CommonAPI::InputSystem::ChannelReader<IMouseEventChannel> mouse;
 		CommonAPI::InputSystem::ChannelReader<IKeyboardEventChannel> keyboard;
 

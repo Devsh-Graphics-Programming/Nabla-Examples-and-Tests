@@ -3,7 +3,10 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/examples/geometry/TransformedBounds.hpp"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 
 #include "nbl/ext/ScreenShot/ScreenShot.h"
 
@@ -24,8 +27,8 @@ constexpr const char* GLSL_COMPUTE_LIGHTING =
 R"(
 #define _NBL_COMPUTE_LIGHTING_DEFINED_
 
-#include <nbl/builtin/glsl/format/decode.glsl>
-#include <nbl/builtin/glsl/random/xoroshiro.glsl>
+#include "nbl/builtin/glsl/format/decode.glsl"
+#include "nbl/builtin/glsl/random/xoroshiro.glsl"
 
 struct SLight
 {
@@ -182,8 +185,8 @@ static auto createImageView(const std::string& path, IAssetManager* am, ILogical
 //std430-compatible
 struct SLight
 {
-	core::vectorSIMDf position;
-	core::vectorSIMDf intensity;
+	hlsl::float32_t4 position;
+	hlsl::float32_t4 intensity;
 } PACK_STRUCT;
 #include "nbl/nblunpack.h"
 
@@ -228,7 +231,7 @@ public:
 
 	CommonAPI::InputSystem::ChannelReader<ui::IMouseEventChannel> mouse;
 	CommonAPI::InputSystem::ChannelReader<ui::IKeyboardEventChannel> keyboard;
-	Camera camera = Camera(vectorSIMDf(0, 0, 0), vectorSIMDf(0, 0, 0), matrix4SIMD());
+	Camera camera = Camera(hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 0, 0), hlsl::float32_t4x4(1.f));
 
 	core::smart_refctd_ptr<IGPUBuffer> cameraUBO;
 	video::created_gpu_object_array<ICPUMesh> gpuMeshes;
@@ -442,48 +445,44 @@ public:
 		assert(isOkSensorType(sensor));
 
 		bool leftHandedCamera = false;
-		auto cameraTransform = sensor.transform.matrix.extractSub3x4();
+		const float cameraDeterminant = hlsl::determinant(hlsl::float32_t3x3(sensor.transform.matrix));
 		{
-			if (cameraTransform.getPseudoDeterminant().x < 0.f)
+			if (cameraDeterminant < 0.f)
 				leftHandedCamera = true;
 		}
 
 		// process lights
 
 	//scene bound
-		core::aabbox3df sceneBound(FLT_MAX, FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX);
+		auto sceneBound = hlsl::shapes::AABB<3>::create();
 		//point lights
 		core::vector<SLight> lights;
 		for (const auto& cpuMesh : cpuMeshes)
 		{
-			auto computeAreaAndAvgPos = [](const asset::ICPUMeshBuffer* mb, const core::matrix3x4SIMD& tform, core::vectorSIMDf& _outAvgPos) {
+			auto computeAreaAndAvgPos = [](const asset::ICPUMeshBuffer* mb, const hlsl::float32_t3x4& tform, hlsl::float32_t3& _outAvgPos) {
 				uint32_t triCount = 0u;
 				asset::IMeshManipulator::getPolyCount(triCount, mb);
 				assert(triCount > 0u);
 
-				_outAvgPos = core::vectorSIMDf(0.f);
+				_outAvgPos = hlsl::float32_t3(0.f);
 
-				core::vectorSIMDf v[3];
+				hlsl::float32_t3 v[3];
 				for (uint32_t i = 0u; i < triCount; ++i)
 				{
 					auto triIxs = asset::IMeshManipulator::getTriangleIndices(mb, i);
 					for (uint32_t j = 0u; j < 3u; ++j) {
-						v[j] = mb->getPosition(triIxs[j]);
+						v[j] = hlsl::float32_t3(mb->getPosition(triIxs[j]));
 						_outAvgPos += v[j];
 					}
 				}
-				core::vectorSIMDf differentialElementCrossProdcut = core::cross(v[1] - v[0], v[2] - v[0]);
-				core::matrix3x4SIMD tformCofactors;
-				{
-					auto tmp4 = nbl::core::matrix4SIMD(tform.getSub3x3TransposeCofactors());
-					tformCofactors = core::transpose(tmp4).extractSub3x4();
-				}
-				tformCofactors.mulSub3x3WithNx1(differentialElementCrossProdcut);
+				const hlsl::float32_t3x3 linear(tform);
+				const auto edge0 = hlsl::mul(linear, v[1] - v[0]);
+				const auto edge1 = hlsl::mul(linear, v[2] - v[0]);
 
 				//outputs position in model space
 				_outAvgPos /= static_cast<float>(triCount) * 3.f;
 
-				return 0.5f * core::length(differentialElementCrossProdcut).x;
+				return 0.5f * hlsl::length(hlsl::cross(edge0, edge1));
 			};
 
 			const auto* mesh_meta = globalMeta->getAssetSpecificMetadata(cpuMesh.get());
@@ -491,18 +490,18 @@ public:
 			for (const auto& inst : mesh_meta->m_instances)
 			{
 				// TODO: fix
-				sceneBound.addInternalBox(core::transformBoxEx(cpuMesh->getBoundingBox(), inst.worldTform));
+				nbl::examples::addTransformedBox(sceneBound, nbl::examples::meshBounds(cpuMesh->getBoundingBox()), inst.worldTform);
 				if (auxInstanceDataIt->frontEmitter.type == ext::MitsubaLoader::CElementEmitter::AREA)
 				{
-					core::vectorSIMDf pos;
+					hlsl::float32_t3 pos;
 					assert(cpuMesh->getMeshBuffers().size() == 1u);
 					const float area = computeAreaAndAvgPos(cpuMesh->getMeshBuffers().begin()[0], inst.worldTform, pos);
 					assert(area > 0.f);
-					inst.worldTform.pseudoMulWith4x1(pos);
+					pos = hlsl::mul(inst.worldTform, hlsl::float32_t4(pos, 1.f));
 
 					SLight l;
-					l.intensity = auxInstanceDataIt->frontEmitter.area.radiance * area * 2.f * core::PI<float>();
-					l.position = pos;
+					l.intensity = hlsl::float32_t4(auxInstanceDataIt->frontEmitter.area.radiance * (area * 2.f * hlsl::numbers::pi<float>), 0.f);
+					l.position = hlsl::float32_t4(pos, 1.f);
 
 					lights.push_back(l);
 				}
@@ -514,10 +513,10 @@ public:
 
 		core::recti viewport(core::position2di(0, 0), core::position2di(WIN_W, WIN_H));
 
-		core::vectorSIMDf cameraPosition(0, 5, -10);
-		matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.1, 1000);
-		core::vectorSIMDf lookAt(0, 0, 0);
-		core::vectorSIMDf upVec(0, 1, 0);
+		hlsl::float32_t3 cameraPosition(0, 5, -10);
+		hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.f);
+		hlsl::float32_t3 lookAt(0, 0, 0);
+		hlsl::float32_t3 upVec(0, 1, 0);
 		float moveSpeed = 10.0f;
 
 		//#define TESTING
@@ -527,31 +526,25 @@ public:
 		if (globalMeta->m_global.m_sensors.size() && isOkSensorType(globalMeta->m_global.m_sensors.front()))
 #endif
 		{
-			core::vectorSIMDf cameraPositionRef(0, 5, -10);
-			matrix4SIMD projectionMatrixRef = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.1, 1000);
+			hlsl::float32_t3 cameraPositionRef(0, 5, -10);
+			hlsl::float32_t4x4 projectionMatrixRef = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.f);
 
 			const auto& film = sensor.film;
 			viewport = core::recti(core::position2di(film.cropOffsetX, film.cropOffsetY), core::position2di(film.cropWidth, film.cropHeight));
 
 			auto extent = sceneBound.getExtent();
-			moveSpeed = core::min(extent.X, extent.Y, extent.Z) * 0.01f;
+			moveSpeed = hlsl::min(hlsl::min(extent.x, extent.y), extent.z) * 0.01f;
 
 			// need to extract individual components
 			{
-				auto relativeTransform = sensor.transform.matrix.extractSub3x4();
-
-				const auto pos = relativeTransform.getTranslation();
-				cameraPosition = pos;
-
-				auto tpose = core::transpose(sensor.transform.matrix);
-				auto up = tpose.rows[1];
-				core::vectorSIMDf view = tpose.rows[2];
-				auto target = view + pos;
-
-				lookAt = target;
+				const auto columns = hlsl::transpose(hlsl::float32_t3x4(sensor.transform.matrix));
+				cameraPosition = columns[3];
+				const auto& up = columns[1];
+				const auto& view = columns[2];
+				lookAt = view + cameraPosition;
 
 
-				if (core::dot(core::normalize(core::cross(upVec, view)), core::cross(up, view)).x < 0.99f)
+				if (hlsl::dot(hlsl::normalize(hlsl::cross(upVec, view)), hlsl::cross(up, view)) < 0.99f)
 					upVec = up;
 			}
 
@@ -574,8 +567,8 @@ public:
 			float aspectRatio = float(width) / float(height);
 			auto convertFromXFoV = [=](float fov) -> float
 			{
-				float aspectX = tan(core::radians(fov) * 0.5f);
-				return core::degrees(atan(aspectX / aspectRatio) * 2.f);
+				float aspectX = tan(hlsl::radians(fov) * 0.5f);
+				return hlsl::degrees(atan(aspectX / aspectRatio) * 2.f);
 			};
 			switch (persp->fovAxis)
 			{
@@ -587,9 +580,9 @@ public:
 				break;
 			case ext::MitsubaLoader::CElementSensor::PerspectivePinhole::FOVAxis::DIAGONAL:
 			{
-				float aspectDiag = tan(core::radians(persp->fov) * 0.5f);
-				float aspectY = aspectDiag / core::sqrt(1.f + aspectRatio * aspectRatio);
-				realFoVDegrees = core::degrees(atan(aspectY) * 2.f);
+				float aspectDiag = tan(hlsl::radians(persp->fov) * 0.5f);
+				float aspectY = aspectDiag / hlsl::sqrt(1.f + aspectRatio * aspectRatio);
+				realFoVDegrees = hlsl::degrees(atan(aspectY) * 2.f);
 			}
 			break;
 			case ext::MitsubaLoader::CElementSensor::PerspectivePinhole::FOVAxis::SMALLER:
@@ -610,9 +603,9 @@ public:
 				break;
 			}
 			if (leftHandedCamera)
-				projectionMatrix = core::matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
+				projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
 			else
-				projectionMatrix = core::matrix4SIMD::buildProjectionMatrixPerspectiveFovRH(core::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
+				projectionMatrix = hlsl::math::thin_lens::rhPerspectiveFovMatrix(hlsl::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
 		}
 
 		Camera camera = Camera(cameraPosition, lookAt, projectionMatrix, moveSpeed, 1.f, upVec);
@@ -703,7 +696,7 @@ public:
 					modifiedPipelines.insert(pipeline);
 				}
 
-				reinterpret_cast<float*>(meshbuffer->getPushConstantsDataPtr() + pcr.offset)[0] = cameraTransform.getPseudoDeterminant().x;
+				reinterpret_cast<float*>(meshbuffer->getPushConstantsDataPtr() + pcr.offset)[0] = cameraDeterminant;
 			}
 		}
 		modifiedShaders.clear();
@@ -995,8 +988,8 @@ public:
 		// draw shit
 		
 		SBasicViewParameters viewParams;
-		std::memcpy(viewParams.MVP, viewProjectionMatrix.pointer(), sizeof(core::matrix4SIMD));
-		std::memcpy(viewParams.MV, viewMatrix.pointer(), sizeof(core::matrix3x4SIMD));
+		std::memcpy(viewParams.MVP, &viewProjectionMatrix[0][0], sizeof(hlsl::float32_t4x4));
+		std::memcpy(viewParams.MV, &viewMatrix[0][0], sizeof(hlsl::float32_t3x4));
 		commandBuffer->updateBuffer(cameraUBO.get(), 0ull, cameraUBO->getSize(), &viewParams) == false;
 		for (uint32_t i = 0u, mbIdx = 0; i < gpuMeshes->size(); i++)
 		{
@@ -1194,66 +1187,62 @@ public:
 //		return 1;
 //
 //	bool leftHandedCamera = false;
-//	auto cameraTransform = sensor.transform.matrix.extractSub3x4();
+//	const float cameraDeterminant = hlsl::determinant(hlsl::float32_t3x3(sensor.transform.matrix));
 //	{
-//		if (cameraTransform.getPseudoDeterminant().x < 0.f)
+//		if (cameraDeterminant < 0.f)
 //			leftHandedCamera = true;
 //	}
 //
 //		// process lights
 //
 //	//scene bound
-//	core::aabbox3df sceneBound(FLT_MAX, FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX);
+//	auto sceneBound = hlsl::shapes::AABB<3>::create();
 //	//point lights
 //	core::vector<SLight> lights;
 //	for (const auto& cpuMesh : cpuMeshes)
 //	{
-//		auto computeAreaAndAvgPos = [](const asset::ICPUMeshBuffer* mb, const core::matrix3x4SIMD& tform, core::vectorSIMDf& _outAvgPos) {
+//		auto computeAreaAndAvgPos = [](const asset::ICPUMeshBuffer* mb, const hlsl::float32_t3x4& tform, hlsl::float32_t3& _outAvgPos) {
 //			uint32_t triCount = 0u;
 //			asset::IMeshManipulator::getPolyCount(triCount, mb);
 //			assert(triCount > 0u);
 //
-//			_outAvgPos = core::vectorSIMDf(0.f);
+//			_outAvgPos = hlsl::float32_t3(0.f);
 //
-//			core::vectorSIMDf v[3];
+//			hlsl::float32_t3 v[3];
 //			for (uint32_t i = 0u; i < triCount; ++i)
 //			{
 //				auto triIxs = asset::IMeshManipulator::getTriangleIndices(mb, i);
 //				for (uint32_t j = 0u; j < 3u; ++j) {
-//					v[j] = mb->getPosition(triIxs[j]);
+//					v[j] = hlsl::float32_t3(mb->getPosition(triIxs[j]));
 //					_outAvgPos += v[j];
 //				}
 //			}
-//			core::vectorSIMDf differentialElementCrossProdcut = core::cross(v[1] - v[0], v[2] - v[0]);
-//			core::matrix3x4SIMD tformCofactors;
-//			{
-//				auto tmp4 = nbl::core::matrix4SIMD(tform.getSub3x3TransposeCofactors());
-//				tformCofactors = core::transpose(tmp4).extractSub3x4();
-//			}
-//			tformCofactors.mulSub3x3WithNx1(differentialElementCrossProdcut);
+//			const hlsl::float32_t3x3 linear(tform);
+//			const auto edge0 = hlsl::mul(linear, v[1] - v[0]);
+//			const auto edge1 = hlsl::mul(linear, v[2] - v[0]);
 //
 //			//outputs position in model space
 //			_outAvgPos /= static_cast<float>(triCount) * 3.f;
 //
-//			return 0.5f * core::length(differentialElementCrossProdcut).x;
+//			return 0.5f * hlsl::length(hlsl::cross(edge0, edge1));
 //		};
 //
 //		const auto* mesh_meta = globalMeta->getAssetSpecificMetadata(cpuMesh.get());
 //		auto auxInstanceDataIt = mesh_meta->m_instanceAuxData.begin();
 //		for (const auto& inst : mesh_meta->m_instances)
 //		{
-//			sceneBound.addInternalBox(core::transformBoxEx(cpuMesh->getBoundingBox(), inst.worldTform));
+//			nbl::examples::addTransformedBox(sceneBound, nbl::examples::meshBounds(cpuMesh->getBoundingBox()), inst.worldTform);
 //			if (auxInstanceDataIt->frontEmitter.type == ext::MitsubaLoader::CElementEmitter::AREA)
 //			{
-//				core::vectorSIMDf pos;
+//				hlsl::float32_t3 pos;
 //				assert(cpuMesh->getMeshBuffers().size() == 1u);
 //				const float area = computeAreaAndAvgPos(cpuMesh->getMeshBuffers().begin()[0], inst.worldTform, pos);
 //				assert(area > 0.f);
-//				inst.worldTform.pseudoMulWith4x1(pos);
+//				pos = hlsl::mul(inst.worldTform, hlsl::float32_t4(pos, 1.f));
 //
 //				SLight l;
-//				l.intensity = auxInstanceDataIt->frontEmitter.area.radiance * area * 2.f * core::PI<float>();
-//				l.position = pos;
+//				l.intensity = hlsl::float32_t4(auxInstanceDataIt->frontEmitter.area.radiance * (area * 2.f * hlsl::numbers::pi<float>), 0.f);
+//				l.position = hlsl::float32_t4(pos, 1.f);
 //
 //				lights.push_back(l);
 //			}
@@ -1265,10 +1254,10 @@ public:
 //
 //	core::recti viewport(core::position2di(0, 0), core::position2di(WIN_W, WIN_H));
 //
-//	core::vectorSIMDf cameraPosition(0, 5, -10);
-//	matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.1, 1000);
-//	core::vectorSIMDf lookAt(0, 0, 0);
-//	core::vectorSIMDf upVec(0, 1, 0);
+//	hlsl::float32_t3 cameraPosition(0, 5, -10);
+//	hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.f);
+//	hlsl::float32_t3 lookAt(0, 0, 0);
+//	hlsl::float32_t3 upVec(0, 1, 0);
 //	float moveSpeed = 10.0f;
 //
 //	//#define TESTING
@@ -1278,31 +1267,25 @@ public:
 //	if (globalMeta->m_global.m_sensors.size() && isOkSensorType(globalMeta->m_global.m_sensors.front()))
 //#endif
 //	{
-//		core::vectorSIMDf cameraPositionRef(0, 5, -10);
-//		matrix4SIMD projectionMatrixRef = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.1, 1000);
+//		hlsl::float32_t3 cameraPositionRef(0, 5, -10);
+//		hlsl::float32_t4x4 projectionMatrixRef = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.f);
 //
 //		const auto& film = sensor.film;
 //		viewport = core::recti(core::position2di(film.cropOffsetX, film.cropOffsetY), core::position2di(film.cropWidth, film.cropHeight));
 //
 //		auto extent = sceneBound.getExtent();
-//		moveSpeed = core::min(extent.X, extent.Y, extent.Z) * 0.01f;
+//		moveSpeed = hlsl::min(hlsl::min(extent.x, extent.y), extent.z) * 0.01f;
 //
 //		// need to extract individual components
 //		{
-//			auto relativeTransform = sensor.transform.matrix.extractSub3x4();
-//
-//			const auto pos = relativeTransform.getTranslation();
-//			cameraPosition = pos;
-//
-//			auto tpose = core::transpose(sensor.transform.matrix);
-//			auto up = tpose.rows[1];
-//			core::vectorSIMDf view = tpose.rows[2];
-//			auto target = view + pos;
-//
-//			lookAt = target;
+//			const auto columns = hlsl::transpose(hlsl::float32_t3x4(sensor.transform.matrix));
+//			cameraPosition = columns[3];
+//			const auto& up = columns[1];
+//			const auto& view = columns[2];
+//			lookAt = view + cameraPosition;
 //
 //
-//			if (core::dot(core::normalize(core::cross(upVec, view)), core::cross(up, view)).x < 0.99f)
+//			if (hlsl::dot(hlsl::normalize(hlsl::cross(upVec, view)), hlsl::cross(up, view)) < 0.99f)
 //				upVec = up;
 //		}
 //
@@ -1325,8 +1308,8 @@ public:
 //		float aspectRatio = float(width) / float(height);
 //		auto convertFromXFoV = [=](float fov) -> float
 //		{
-//			float aspectX = tan(core::radians(fov) * 0.5f);
-//			return core::degrees(atan(aspectX / aspectRatio) * 2.f);
+//			float aspectX = tan(hlsl::radians(fov) * 0.5f);
+//			return hlsl::degrees(atan(aspectX / aspectRatio) * 2.f);
 //		};
 //		switch (persp->fovAxis)
 //		{
@@ -1338,9 +1321,9 @@ public:
 //			break;
 //		case ext::MitsubaLoader::CElementSensor::PerspectivePinhole::FOVAxis::DIAGONAL:
 //		{
-//			float aspectDiag = tan(core::radians(persp->fov) * 0.5f);
-//			float aspectY = aspectDiag / core::sqrt(1.f + aspectRatio * aspectRatio);
-//			realFoVDegrees = core::degrees(atan(aspectY) * 2.f);
+//			float aspectDiag = tan(hlsl::radians(persp->fov) * 0.5f);
+//			float aspectY = aspectDiag / hlsl::sqrt(1.f + aspectRatio * aspectRatio);
+//			realFoVDegrees = hlsl::degrees(atan(aspectY) * 2.f);
 //		}
 //		break;
 //		case ext::MitsubaLoader::CElementSensor::PerspectivePinhole::FOVAxis::SMALLER:
@@ -1361,9 +1344,9 @@ public:
 //			break;
 //		}
 //		if (leftHandedCamera)
-//			projectionMatrix = core::matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
+//			projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
 //		else
-//			projectionMatrix = core::matrix4SIMD::buildProjectionMatrixPerspectiveFovRH(core::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
+//			projectionMatrix = hlsl::math::thin_lens::rhPerspectiveFovMatrix(hlsl::radians(realFoVDegrees), aspectRatio, persp->nearClip, persp->farClip);
 //	}
 //
 //	Camera camera = Camera(cameraPosition, lookAt, projectionMatrix, moveSpeed, 1.f, upVec);
@@ -1454,7 +1437,7 @@ public:
 //				modifiedPipelines.insert(pipeline);
 //			}
 //
-//			reinterpret_cast<float*>(meshbuffer->getPushConstantsDataPtr() + pcr.offset)[0] = cameraTransform.getPseudoDeterminant().x;
+//			reinterpret_cast<float*>(meshbuffer->getPushConstantsDataPtr() + pcr.offset)[0] = cameraDeterminant;
 //		}
 //	}
 //	modifiedShaders.clear();
@@ -1757,8 +1740,8 @@ public:
 //		// draw shit
 //		
 //		SBasicViewParameters viewParams;
-//		std::memcpy(viewParams.MVP, viewProjectionMatrix.pointer(), sizeof(core::matrix4SIMD));
-//		std::memcpy(viewParams.MV, viewMatrix.pointer(), sizeof(core::matrix3x4SIMD));
+//		std::memcpy(viewParams.MVP, &viewProjectionMatrix[0][0], sizeof(hlsl::float32_t4x4));
+//		std::memcpy(viewParams.MV, &viewMatrix[0][0], sizeof(hlsl::float32_t3x4));
 //		commandBuffer->updateBuffer(cameraUBO.get(), 0ull, cameraUBO->getSize(), &viewParams) == false;
 //		for (uint32_t i = 0u, mbIdx = 0; i < gpuMeshes->size(); i++)
 //		{

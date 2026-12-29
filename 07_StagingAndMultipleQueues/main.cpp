@@ -392,7 +392,7 @@ private:
 			m_device->updateDescriptorSets(1, write, 0u, nullptr);
 
 			cmdBuff->begin(IGPUCommandBuffer::USAGE::NONE);
-			cmdBuff->beginDebugMarker("My Compute Dispatch", core::vectorSIMDf(0, 1, 0, 1));
+			cmdBuff->beginDebugMarker("My Compute Dispatch", hlsl::float32_t4(0.f, 1.f, 0.f, 1.f));
 			cmdBuff->bindComputePipeline(pipeline.get());
 
 			cmdBuff->bindDescriptorSets(nbl::asset::EPBP_COMPUTE, pplnLayout.get(), 0, 1, &descSets[resourceIdx].get());

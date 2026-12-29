@@ -5,10 +5,10 @@
 #define _NBL_STATIC_LIB_
 #include <cstdio>
 #include <iostream>
-#include <nabla.h>
+#include "nabla.h"
 
 #include "nbl/asset/utils/CGeometryCreator.h"
-#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 #include "nbl/ext/Cameras/CCameraMathUtilities.hpp"
 #include "nbl/ext/Cameras/CFPSCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -323,7 +323,7 @@ public:
     }
 
     cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix<float>(
-        core::radians(60.0f), float(WIN_W) / WIN_H, 0.01f, 5000.0f);
+        hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.01f, 5000.0f);
     const auto cameraEye = hlsl::float64_t3(0.0, 0.0, 6.0);
     camera = core::make_smart_refctd_ptr<ext::cameras::CFPSCamera>(cameraEye, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpLeftHanded());
     if (!camera->setLookAt(cameraEye, hlsl::float64_t3(0.0, 0.0, -1.0), hlsl::float64_t3(0.0, 1.0, 0.0)))

@@ -3,9 +3,10 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
+#include "nbl/builtin/hlsl/limits.hlsl"
 #include <iostream>
 #include <cstdio>
-#include <nabla.h>
+#include "nabla.h"
 
 #include "CommandLineHandler.hpp"
 #include "nbl/asset/filters/dithering/CPrecomputedDither.h"
@@ -81,7 +82,7 @@ int main(int argc, char* argv[])
 	params.Stencilbuffer = false;
 	// TODO: this is a temporary fix for a problem solved in the Vulkan Branch
 	params.StreamingUploadBufferSize = (1024+512)*1024*1024; // for Color + 2 AoV of 8k images
-	params.StreamingDownloadBufferSize = core::roundUp(params.StreamingUploadBufferSize/3u,256u); // for output image
+	params.StreamingDownloadBufferSize = hlsl::roundUp<uint32_t>(params.StreamingUploadBufferSize/3u,256u); // for output image
 	auto device = createDeviceEx(params);
 
 	if (check_error(!device,"Could not create Irrlicht Device!"))
@@ -199,7 +200,7 @@ layout(set=0, binding=0) uniform sampler2D inputImage;
 #include "nbl/builtin/glsl/ext/FFT/parameters_struct.glsl"
 #include "nbl/builtin/glsl/ext/FFT/parameters.glsl"
 
-#include <nbl/builtin/glsl/math/complex.glsl>
+#include "nbl/builtin/glsl/math/complex.glsl"
 nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(in ivec3 coordinate, in uint channel) 
 {
 	const vec2 inputSize = vec2(nbl_glsl_ext_FFT_Parameters_t_getDimensions().xy);
@@ -220,7 +221,7 @@ layout(local_size_x=_NBL_GLSL_WORKGROUP_SIZE_, local_size_y=1, local_size_z=1) i
 
 // kinda bad overdeclaration but oh well
 #define _NBL_GLSL_EXT_FFT_MAX_DIM_SIZE_ 16384
-#include <nbl/builtin/glsl/ext/FFT/types.glsl>
+#include "nbl/builtin/glsl/ext/FFT/types.glsl"
 
 layout(set=0, binding=1) readonly restrict buffer InputBuffer
 {
@@ -240,7 +241,7 @@ layout(set=0, binding=2) writeonly restrict buffer OutputBuffer
 #version 450 core
 layout(local_size_x=16, local_size_y=16, local_size_z=1) in;
 
-#include <nbl/builtin/glsl/ext/FFT/types.glsl>
+#include "nbl/builtin/glsl/ext/FFT/types.glsl"
 
 layout(set=0, binding=2) readonly restrict buffer InputBuffer
 {
@@ -255,7 +256,7 @@ layout(push_constant) uniform PushConstants
 	float bloomIntensity;
 } pc;
 
-#include <nbl/builtin/glsl/colorspace/encodeCIEXYZ.glsl>
+#include "nbl/builtin/glsl/colorspace/encodeCIEXYZ.glsl"
 
 void main()
 {
@@ -305,7 +306,7 @@ void main()
 		}
 
 		{
-			SPushConstantRange pcRange[1] = {IGPUSpecializedShader::ESS_COMPUTE,0u,core::max(sizeof(FFTClass::Parameters_t),sizeof(NormalizationPushConstants))};
+			SPushConstantRange pcRange[1] = {IGPUSpecializedShader::ESS_COMPUTE,0u,hlsl::max<uint32_t>(sizeof(FFTClass::Parameters_t),sizeof(NormalizationPushConstants))};
 			kernelPipelineLayout = driver->createGPUPipelineLayout(pcRange,pcRange+1u,core::smart_refctd_ptr(kernelDescriptorSetLayout));
 		}
 
@@ -420,7 +421,7 @@ layout(binding = 1, std430) restrict buffer NoisyImageInputBufferAndSpectrumOutp
 
 
 
-#include <nbl/builtin/glsl/math/complex.glsl>
+#include "nbl/builtin/glsl/math/complex.glsl"
 nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channel);
 #define _NBL_GLSL_EXT_FFT_GET_PADDED_DATA_DEFINED_
 
@@ -532,7 +533,7 @@ layout(binding = 1, std430) restrict buffer SpectrumBuffer
 layout(binding=4) uniform sampler2D NormalizedKernel[3];
 
 
-#include <nbl/builtin/glsl/math/complex.glsl>
+#include "nbl/builtin/glsl/math/complex.glsl"
 
 
 uvec3 nbl_glsl_ext_FFT_Parameters_t_getDimensions()
@@ -665,7 +666,7 @@ layout(binding = 3, std430) restrict readonly buffer IntensityBuffer
 };
 
 
-#include <nbl/builtin/glsl/math/complex.glsl>
+#include "nbl/builtin/glsl/math/complex.glsl"
 nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channel);
 #define _NBL_GLSL_EXT_FFT_GET_PADDED_DATA_DEFINED_
 
@@ -1038,8 +1039,8 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 					// kernel cannot be smaller than 2x2
 					else if (kernelScale<minKernelScale)
 						os::Printer::log(imageIDString + "Bloom Kernel relative scale pathologically small, clamping to prevent division by 0!", ELL_WARNING);
-					outParam.scaledKernelExtent.width = core::max(core::ceil(float(kerDim.width)*kernelScale),2u);
-					outParam.scaledKernelExtent.height = core::max(core::ceil(float(kerDim.height)*kernelScale),2u);
+					outParam.scaledKernelExtent.width = hlsl::max(uint32_t(hlsl::ceil(float(kerDim.width)*kernelScale)), 2u);
+					outParam.scaledKernelExtent.height = hlsl::max(uint32_t(hlsl::ceil(float(kerDim.height)*kernelScale)), 2u);
 					outParam.scaledKernelExtent.depth = 1u;
 				}
 				// for every dimension axis we're blurring, we add padding equal to the bloom kernel to make sure we don't bleed across image edges
@@ -1055,9 +1056,9 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 					return tmp;
 				}();
 				// we abuse the same buffer as temporary storage for the Kernel FFT (two spans needed)
-				fftScratchSize = core::max(FFTClass::getOutputBufferSize(usingHalfFloatFFTStorage,outParam.scaledKernelExtent,colorChannelsFFT)*2u,fftScratchSize);
+				fftScratchSize = hlsl::max<uint32_t>(FFTClass::getOutputBufferSize(usingHalfFloatFFTStorage,outParam.scaledKernelExtent,colorChannelsFFT)*2u,fftScratchSize);
 				// and for the main image FFT (alpha included)
-				fftScratchSize = core::max(FFTClass::getOutputBufferSize(usingHalfFloatFFTStorage,marginSrcDim,allChannelsFFT),fftScratchSize);
+				fftScratchSize = hlsl::max<uint32_t>(FFTClass::getOutputBufferSize(usingHalfFloatFFTStorage,marginSrcDim,allChannelsFFT),fftScratchSize);
 				// TODO: maybe move them to nested loop and compute JIT
 				{
 					auto* fftPushConstants = outParam.fftPushConstants;
@@ -1090,8 +1091,8 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 
 				outParam.bloomIntensity = bloomIntensityBundle[i].value();
 
-				maxResolution[0] = core::max(maxResolution[0], outParam.width);
-				maxResolution[1] = core::max(maxResolution[1], outParam.height);
+				maxResolution[0] = hlsl::max(maxResolution[0], outParam.width);
+				maxResolution[1] = hlsl::max(maxResolution[1], outParam.height);
 			}
 
 			auto& albedoImage = outParam.image[EII_ALBEDO];
@@ -1162,10 +1163,10 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 
 			denoisers[i].stateOffset = denoiserStateBufferSize;
 			denoiserStateBufferSize += (denoisers[i].stateSize = m_denoiserMemReqs.stateSizeInBytes);
-			scratchBufferSize = core::max(scratchBufferSize, denoisers[i].scratchSize = m_denoiserMemReqs.withOverlapScratchSizeInBytes);
+			scratchBufferSize = hlsl::max(scratchBufferSize, denoisers[i].scratchSize = m_denoiserMemReqs.withOverlapScratchSizeInBytes);
 		}
 		// have to keep the FFT spectrum out of the noisy color storage
-		tempBufferSize = core::max(forcedOptiXFormatPixelStrides[0]*maxResolution[0]*maxResolution[1]+fftScratchSize,tempBufferSize);
+		tempBufferSize = hlsl::max<size_t>(forcedOptiXFormatPixelStrides[0]*maxResolution[0]*maxResolution[1]+fftScratchSize,tempBufferSize);
 		std::string message = "Total VRAM consumption for Denoiser algorithm: ";
 		os::Printer::log(message+std::to_string(denoiserStateBufferSize+scratchBufferSize+tempBufferSize), ELL_INFORMATION);
 
@@ -1245,7 +1246,7 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 				}
 				default:
 				{
-					if (core::isnan(key))
+					if (hlsl::isnan(key))
 					{
 						shaderConstants.tonemapperParams[0] = 0.18;
 						shaderConstants.flags &= ~0b10u; // ~(autoexposureOn<<1)
@@ -1253,7 +1254,7 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 					else
 						shaderConstants.tonemapperParams[0] = key;
 					shaderConstants.tonemapperParams[0] *= exp2(optiXIntensityKeyCompensation);
-					shaderConstants.tonemapperParams[1] = core::nan<float>();
+					shaderConstants.tonemapperParams[1] = hlsl::bit_cast<float>(hlsl::numeric_limits<float>::quiet_NaN);
 					break;
 				}
 			}
@@ -1412,8 +1413,8 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 					{
 						NormalizationPushConstants normalizationPC;
 						normalizationPC.stride = fftPushConstants[1].output_strides;
-						normalizationPC.bitreverse_shift[0] = 32-core::findMSB(paddedKernelExtent.width);
-						normalizationPC.bitreverse_shift[1] = 32-core::findMSB(paddedKernelExtent.height);
+						normalizationPC.bitreverse_shift[0] = 32-hlsl::findMSB(paddedKernelExtent.width);
+						normalizationPC.bitreverse_shift[1] = 32-hlsl::findMSB(paddedKernelExtent.height);
 						normalizationPC.bloomIntensity = param.bloomIntensity;
 						driver->pushConstants(kernelNormalizationPipeline->getLayout(),ICPUSpecializedShader::ESS_COMPUTE,0u,sizeof(normalizationPC),&normalizationPC);
 						const uint32_t dispatchSizeX = (paddedKernelExtent.width-1u)/16u+1u;
@@ -1457,7 +1458,7 @@ nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channe
 					if (denoiserInputCount>EII_NORMAL)
 						attachBufferImageRange(writes[0].info+EII_NORMAL,normalPixelBuffer.getObject(),inImageByteOffset[EII_NORMAL],interleavedPixelBytesize);
 					// always need at least two input noisy buffers due to having to keep noisy colour around
-					for (uint32_t j=0u; j<core::max(denoiserInputCount,EII_ALBEDO+1); j++)
+					for (uint32_t j=0u; j<hlsl::max<uint32_t>(denoiserInputCount,EII_ALBEDO+1u); j++)
 					{
 						outImageByteOffset[j] = param.width*param.height*forcedOptiXFormatPixelCumExclSizes[j];
 						attachBufferImageRange(writes[1].info+j,temporaryPixelBuffer.getObject(),outImageByteOffset[j],forcedOptiXFormatPixelStrides[j]);

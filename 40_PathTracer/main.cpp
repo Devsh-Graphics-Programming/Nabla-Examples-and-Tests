@@ -327,10 +327,10 @@ class PathTracingApp final : public SimpleWindowedApplication, public BuiltinRes
 
 				m_camera.setProjectionMatrix([&]()
 					{
-						static matrix4SIMD projection;
+						static hlsl::float32_t4x4 projection;
 
-						projection = matrix4SIMD::buildProjectionMatrixPerspectiveFovRH(
-							core::radians(m_cameraSetting.fov),
+						projection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(
+							hlsl::radians(m_cameraSetting.fov),
 							io.DisplaySize.x / io.DisplaySize.y,
 							m_cameraSetting.zNear,
 							m_cameraSetting.zFar);

@@ -69,11 +69,11 @@ public:
         enum class EIssue : uint32_t
         {
             NoIssue = 0u,
-            UsedAbsolutePoseFallback = core::createBitmask({ 0 }),
-            MissingSphericalTargetState = core::createBitmask({ 1 }),
-            MissingPathState = core::createBitmask({ 2 }),
-            MissingDynamicPerspectiveState = core::createBitmask({ 3 }),
-            ControlFrameFailed = core::createBitmask({ 4 })
+            UsedAbsolutePoseFallback = hlsl::createBitmask({ 0 }),
+            MissingSphericalTargetState = hlsl::createBitmask({ 1 }),
+            MissingPathState = hlsl::createBitmask({ 2 }),
+            MissingDynamicPerspectiveState = hlsl::createBitmask({ 3 }),
+            ControlFrameFailed = hlsl::createBitmask({ 4 })
         };
 
         EStatus status = EStatus::Unsupported;

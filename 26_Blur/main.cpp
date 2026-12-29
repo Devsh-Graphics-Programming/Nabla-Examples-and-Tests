@@ -247,7 +247,7 @@ class BlurApp final : public SimpleWindowedApplication, public BuiltinResourcesA
 					"static const uint16_t MAX_SUBGROUP_SIZE = %d;\n"
 					"static const uint16_t CHANNELS = %d;\n",
 					m_physicalDevice->getLimits().maxOptimallyResidentWorkgroupInvocations,
-					max(image_params.extent.width, image_params.extent.height),
+					hlsl::max(image_params.extent.width, image_params.extent.height),
 					m_physicalDevice->getLimits().maxSubgroupSize,
 					asset::getFormatChannelCount(image_params.format)
 				);
@@ -505,7 +505,7 @@ class BlurApp final : public SimpleWindowedApplication, public BuiltinResourcesA
 		inline void workLoopBody() override
 		{
 			// framesInFlight: ensuring safe execution of command buffers and acquires, `framesInFlight` only affect semaphore waits, don't use this to index your resources because it can change with swapchain recreation.
-			const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+			const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 			// We block for semaphores for 2 reasons here:
 				// A) Resource: Can't use resource like a command buffer BEFORE previous use is finished! [MaxFramesInFlight]
 				// B) Acquire: Can't have more acquires in flight than a certain threshold returned by swapchain or your surface helper class. [MaxAcquiresInFlight]
@@ -532,9 +532,9 @@ class BlurApp final : public SimpleWindowedApplication, public BuiltinResourcesA
 					auto ev = *eventIt;
 					if (ev.type == nbl::ui::SMouseEvent::EET_SCROLL)
 					{
-						blurRadius = std::clamp<hlsl::float32_t>(blurRadius + 5 * core::sign(ev.scrollEvent.verticalScroll),
+						blurRadius = std::clamp<hlsl::float32_t>(blurRadius + 5 * hlsl::sign(ev.scrollEvent.verticalScroll),
 																std::numeric_limits<hlsl::float32_t>::min(),
-																max(image_params.extent.width, image_params.extent.height));
+																hlsl::max(image_params.extent.width, image_params.extent.height));
 						m_logger->log("Radius changed: %f", ILogger::ELL_DEBUG, blurRadius);
 					}
 					if (ev.type == nbl::ui::SMouseEvent::EET_CLICK && ev.clickEvent.mouseButton == nbl::ui::EMB_LEFT_BUTTON)

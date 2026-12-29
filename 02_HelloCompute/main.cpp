@@ -247,7 +247,7 @@ class HelloComputeApp final : public nbl::application_templates::MonoSystemMonoL
 
 				cmdbuf->begin(IGPUCommandBuffer::USAGE::ONE_TIME_SUBMIT_BIT);
 				// If you enable the `debugUtils` API Connection feature on a supported backend as we've done, you'll get these pretty debug sections in RenderDoc
-				cmdbuf->beginDebugMarker("My Compute Dispatch",core::vectorSIMDf(0,1,0,1));
+				cmdbuf->beginDebugMarker("My Compute Dispatch",hlsl::float32_t4(0.f, 1.f, 0.f, 1.f));
 				// you want to bind the pipeline first to avoid accidental unbind of descriptor sets due to compatibility matching
 				cmdbuf->bindComputePipeline(pipeline.get());
 				cmdbuf->bindDescriptorSets(nbl::asset::EPBP_COMPUTE,pplnLayout.get(),0,1,&ds.get());

@@ -579,7 +579,7 @@ public:
 		const float bloomRelativeScale = 0.25f;
 		const auto kerDim = m_kerImageView->getCreationParameters().image->getCreationParameters().extent;
 		const auto srcDim = m_srcImageView->getCreationParameters().image->getCreationParameters().extent;
-		auto bloomScale = core::min(float(srcDim.width) / float(kerDim.width), float(srcDim.height) / float(kerDim.height)) * bloomRelativeScale;
+		auto bloomScale = hlsl::min(float(srcDim.width) / float(kerDim.width), float(srcDim.height) / float(kerDim.height)) * bloomRelativeScale;
 		assert(bloomScale <= 1.f);
 
 		m_marginSrcDim = srcDim;
@@ -588,7 +588,7 @@ public:
 		for (auto i = 0u; i < 3u; i++)
 		{
 			const auto coord = (&kerDim.width)[i];
-			(&m_marginSrcDim.width)[i] += core::max(coord, 1u) - 1u;
+			(&m_marginSrcDim.width)[i] += hlsl::max(coord, 1u) - 1u;
 		}
 		
 		
@@ -1035,7 +1035,7 @@ public:
 	void workLoopBody() override
 	{
 		// framesInFlight: ensuring safe execution of command buffers and acquires, `framesInFlight` only affect semaphore waits, don't use this to index your resources because it can change with swapchain recreation.
-		const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+		const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 		// We block for semaphores for 2 reasons here:
 			// A) Resource: Can't use resource like a command buffer BEFORE previous use is finished! [MaxFramesInFlight]
 			// B) Acquire: Can't have more acquires in flight than a certain threshold returned by swapchain or your surface helper class. [MaxAcquiresInFlight]
@@ -1078,8 +1078,8 @@ public:
 		// Prepare for first axis FFT
 		// Push Constants - only need to specify BDAs here
 		const auto& imageExtent = m_srcImageView->getCreationParameters().image->getCreationParameters().extent;
-		const int32_t paddingAlongColumns = int32_t(core::roundUpToPoT(m_marginSrcDim.height) - imageExtent.height) / 2;
-		const int32_t paddingAlongRows = int32_t(core::roundUpToPoT(m_marginSrcDim.width) - imageExtent.width) / 2;
+		const int32_t paddingAlongColumns = int32_t(hlsl::roundUpToPoT(m_marginSrcDim.height) - imageExtent.height) / 2;
+		const int32_t paddingAlongRows = int32_t(hlsl::roundUpToPoT(m_marginSrcDim.width) - imageExtent.width) / 2;
 		const int32_t halfPaddingAlongRows = paddingAlongRows / 2;
 
 		PushConstantData pushConstants;
@@ -1138,7 +1138,7 @@ public:
 
 		// One workgroup on X per row in the lower half of the DFT
 		// One workgroup on Y per channel
-		cmdBuf->dispatch(core::roundUpToPoT(m_marginSrcDim.height) / 2, Channels, 1);
+		cmdBuf->dispatch(hlsl::roundUpToPoT(m_marginSrcDim.height) / 2, Channels, 1);
 
 		// Recycle pipeline barrier, only have to change which buffer we need to wait to be written to
 		bufBarrier.range.buffer = m_rowMajorBuffer[resourceIx];
@@ -1273,7 +1273,7 @@ public:
 		// Copied from 64_FFT which I think copies from ex 07
 		// Create a buffer for download
 		const auto& deviceLimits = m_device->getPhysicalDevice()->getLimits();
-		uint32_t alignment = core::max(deviceLimits.nonCoherentAtomSize, alignof(float));
+		uint32_t alignment = hlsl::max<uint32_t>(deviceLimits.nonCoherentAtomSize, alignof(float));
 		auto srcImageDims = m_srcImageView->getCreationParameters().image->getCreationParameters().extent;
 		const uint32_t srcImageSize = srcImageDims.height * srcImageDims.width * srcImageDims.depth * (Channels + 1) * sizeof(float32_t);
 

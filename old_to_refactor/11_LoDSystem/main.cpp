@@ -3,7 +3,10 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/examples/geometry/TransformedBounds.hpp"
 
 #include "CCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -66,7 +69,7 @@ void addLoDTable(
         switch (geom)
         {
         case EGT_CUBE:
-            geomData = geometryCreator->createCubeMesh(core::vector3df(2.f));
+            geomData = geometryCreator->createCubeMesh(hlsl::float32_t3(2.f));
             break;
         case EGT_SPHERE:
             geomData = geometryCreator->createSphereMesh(2.f, poly, poly, meshManipulator);
@@ -128,7 +131,7 @@ void addLoDTable(
 
     auto drawcallInfosOutIx = drawcallInfos.size();
     drawcallInfos.resize(drawcallInfos.size() + gpumeshes->size());
-    core::aabbox3df aabb(FLT_MAX, FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX);
+    auto aabb = hlsl::shapes::AABB<3>::create();
     lod_library_t::LoDInfo prevInfo;
     for (auto lod = 0u; lod < gpumeshes->size(); lod++)
     {
@@ -204,7 +207,7 @@ void addLoDTable(
         {
             auto& drawCallData = lodLibraryData.drawCallData.emplace_back();
 
-            drawCallData.count = core::min(indexCount-i,indicesPerBatch);
+            drawCallData.count = hlsl::min(indexCount-i,indicesPerBatch);
             drawCallData.instanceCount = 0u;
             drawCallData.firstIndex = gpumb->getIndexBufferBinding().offset/indexSize+i;
             drawCallData.baseVertex = 0u;
@@ -224,7 +227,7 @@ void addLoDTable(
                 mb->setIndexCount(oldIndexCount);
                 mb->setIndexBufferBinding(std::move(oldBinding));
             }
-            aabb.addInternalBox(batchAABB);
+            aabb = hlsl::shapes::util::union_(aabb, nbl::examples::meshBounds(batchAABB));
 
             const uint32_t drawCallDWORDOffset = (di.drawCallOffset + batchID * di.drawCommandStride) / sizeof(uint32_t);
             lodInfo.drawcallInfos[batchID] = scene::ILevelOfDetailLibrary::DrawcallInfo(
@@ -233,7 +236,11 @@ void addLoDTable(
         }
     }
     auto& lodTable = lodLibraryData.lodTableData.emplace_back(LoDLevels);
-    lodTable = scene::ILevelOfDetailLibrary::LoDTableInfo(LoDLevels, aabb);
+    for (uint32_t axis = 0; axis < 3; ++axis)
+    {
+        lodTable.aabbMin[axis] = aabb.minVx[axis];
+        lodTable.aabbMax[axis] = aabb.maxVx[axis];
+    }
     std::fill_n(lodTable.leveInfoUvec2Offsets, LoDLevels, scene::ILevelOfDetailLibrary::invalid);
     {
         lod_library_t::Allocation::LevelInfoAllocation lodLevelAllocations[1] =
@@ -556,7 +563,7 @@ class LoDSystemApp : public ApplicationBase
 
             std::mt19937 mt(0x45454545u);
             std::uniform_int_distribution<uint32_t> typeDist(0, EGT_COUNT - 1u);
-            std::uniform_real_distribution<float> rotationDist(0, 2.f * core::PI<float>());
+            std::uniform_real_distribution<float> rotationDist(0, 2.f * hlsl::numbers::pi<float>);
             std::uniform_real_distribution<float> posDist(-1200.f, 1200.f);
             {
                 video::CSubpassKiln kiln;
@@ -608,11 +615,12 @@ class LoDSystemApp : public ApplicationBase
                         scene::ITransformTree::invalid_node
                     );
                     const uint32_t objectCount = instanceGUIDs.size();
-                    core::vector<core::matrix3x4SIMD> instanceTransforms(objectCount);
+                    core::vector<hlsl::float32_t3x4> instanceTransforms(objectCount);
                     for (auto& tform : instanceTransforms)
                     {
-                        tform.setRotation(core::quaternion(rotationDist(mt), rotationDist(mt), rotationDist(mt)));
-                        tform.setTranslation(core::vectorSIMDf(posDist(mt), posDist(mt), posDist(mt)));
+                        const auto rotation = hlsl::math::quaternion<float>::createFromYawPitchRoll(rotationDist(mt), rotationDist(mt), rotationDist(mt));
+                        tform = hlsl::math::linalg::promote_affine<3, 4>(hlsl::_static_cast<hlsl::float32_t3x3>(rotation));
+                        hlsl::math::linalg::setTranslation(tform, hlsl::float32_t3(posDist(mt), posDist(mt), posDist(mt)));
                     }
                     {
                         tt->allocateNodes({instanceGUIDs.data(),instanceGUIDs.data()+objectCount});
@@ -749,14 +757,14 @@ class LoDSystemApp : public ApplicationBase
                 }
             }
 
-            core::vectorSIMDf cameraPosition(0, 5, -10);
-            matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 2.f, 4000.f);
+            hlsl::float32_t3 cameraPosition(0, 5, -10);
+            hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 2.f, 4000.f);
             {
                 cullPushConstants.fovDilationFactor = decltype(lod_library_t::LoDInfo::choiceParams)::getFoVDilationFactor(projectionMatrix);
                 // dilate by resolution as well, because the LoD distances were tweaked @ 720p
                 cullPushConstants.fovDilationFactor *= float(window->getWidth() * window->getHeight()) / float(1280u * 720u);
             }
-            camera = Camera(cameraPosition, core::vectorSIMDf(0, 0, 0), projectionMatrix, 2.f, 1.f);
+            camera = Camera(cameraPosition, hlsl::float32_t3(0, 0, 0), projectionMatrix, 2.f, 1.f);
 
             oracle.reportBeginFrameRecord();
             const auto& graphicsCommandPools = commandPools[CommonAPI::InitOutput::EQT_GRAPHICS];
@@ -861,7 +869,7 @@ class LoDSystemApp : public ApplicationBase
             {
                 const auto* layout = cullingSystem->getInstanceCullAndLoDSelectLayout();
                 cullPushConstants.viewProjMat = camera.getConcatenatedMatrix();
-                std::copy_n(camera.getPosition().pointer, 3u, cullPushConstants.camPos.comp);
+                std::copy_n(&camera.getPosition()[0], 3u, cullPushConstants.camPos.comp);
                 commandBuffer->pushConstants(layout, asset::IShader::ESS_COMPUTE, 0u, sizeof(cullPushConstants), &cullPushConstants);
                 cullingParams.cmdbuf = commandBuffer.get();
                 cullingSystem->processInstancesAndFillIndirectDraws(cullingParams,cullPushConstants.instanceCount);
@@ -940,7 +948,7 @@ class LoDSystemApp : public ApplicationBase
         nbl::core::smart_refctd_ptr<nbl::scene::ITransformTree> tt;
         nbl::core::smart_refctd_ptr<nbl::video::IGPUDescriptorSet> recomputeGlobalTransformsDS;
 
-        Camera camera = Camera(vectorSIMDf(0, 0, 0), vectorSIMDf(0, 0, 0), matrix4SIMD());
+        Camera camera = Camera(hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 0, 0), hlsl::float32_t4x4(1.f));
         CommonAPI::InputSystem::ChannelReader<IMouseEventChannel> mouse;
         CommonAPI::InputSystem::ChannelReader<IKeyboardEventChannel> keyboard;
 

@@ -383,7 +383,7 @@ public:
 	{
 		const auto resourceIx = m_realFrameIx % MaxFramesInFlight;
 
-		const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+		const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 
 		if (m_realFrameIx >= framesInFlight)
 		{

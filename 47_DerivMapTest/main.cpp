@@ -5,13 +5,13 @@
 #define _NBL_STATIC_LIB_
 #include <iostream>
 #include <cstdio>
-#include <nabla.h>
+#include "nabla.h"
 
-#include <nbl/asset/filters/kernels/CGaussianImageFilterKernel.h>
-#include <nbl/asset/filters/kernels/CDerivativeImageFilterKernel.h>
-#include <nbl/asset/filters/kernels/CBoxImageFilterKernel.h>
-#include <nbl/asset/filters/kernels/CChannelIndependentImageFilterKernel.h>
-#include <nbl/asset/filters/CMipMapGenerationImageFilter.h>
+#include "nbl/asset/filters/kernels/CGaussianImageFilterKernel.h"
+#include "nbl/asset/filters/kernels/CDerivativeImageFilterKernel.h"
+#include "nbl/asset/filters/kernels/CBoxImageFilterKernel.h"
+#include "nbl/asset/filters/kernels/CChannelIndependentImageFilterKernel.h"
+#include "nbl/asset/filters/CMipMapGenerationImageFilter.h"
 
 #include "../common/CommonAPI.h"
 #include "nbl/ext/ScreenShot/ScreenShot.h"
@@ -60,7 +60,7 @@ public:
 		sample_functor_t(const MyKernel* _this, PreFilter& _preFilter, PostFilter& _postFilter) :
 			_this(_this), preFilter(_preFilter), postFilter(_postFilter) {}
 
-		inline void operator()(value_type* windowSample, core::vectorSIMDf& relativePos, const core::vectorSIMDi32& globalTexelCoord, const IImageFilterKernel::UserData* userData)
+		inline void operator()(value_type* windowSample, hlsl::float32_t4& relativePos, const hlsl::int32_t4& globalTexelCoord, const IImageFilterKernel::UserData* userData)
 		{
 			preFilter(windowSample, relativePos, globalTexelCoord, userData);
 			auto* scale = IImageFilterKernel::ScaleFactorUserData::cast(userData);
@@ -109,7 +109,7 @@ public:
 		sample_functor_t(const SeparateOutXAxisKernel<Kernel>* _this, PreFilter& _preFilter, PostFilter& _postFilter) :
 			_this(_this), preFilter(_preFilter), postFilter(_postFilter) {}
 
-		inline void operator()(value_type* windowSample, core::vectorSIMDf& relativePos, const core::vectorSIMDi32& globalTexelCoord, const IImageFilterKernel::UserData* userData)
+		inline void operator()(value_type* windowSample, hlsl::float32_t4& relativePos, const hlsl::int32_t4& globalTexelCoord, const IImageFilterKernel::UserData* userData)
 		{
 			preFilter(windowSample, relativePos, globalTexelCoord, userData);
 			auto* scale = IImageFilterKernel::ScaleFactorUserData::cast(userData);

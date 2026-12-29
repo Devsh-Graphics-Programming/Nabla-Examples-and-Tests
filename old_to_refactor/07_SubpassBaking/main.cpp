@@ -5,7 +5,10 @@
 #define _NBL_STATIC_LIB_
 #include <iostream>
 #include <cstdio>
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/builtin/hlsl/surface_transform.h"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "CCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -54,7 +57,7 @@ public:
 
     CommonAPI::InputSystem::ChannelReader<IMouseEventChannel> mouse;
     CommonAPI::InputSystem::ChannelReader<IKeyboardEventChannel> keyboard;
-    Camera camera = Camera(vectorSIMDf(0, 0, 0), vectorSIMDf(0, 0, 0), matrix4SIMD());
+    Camera camera = Camera(hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 0, 0), hlsl::float32_t4x4(1.f));
     
     core::smart_refctd_ptr<video::IGPUMesh> gpumesh;
     core::smart_refctd_ptr<video::IGPUDescriptorSet> perCameraDescSet;
@@ -474,9 +477,9 @@ public:
         }
         bakedCommandBuffer->end();
 
-        core::vectorSIMDf cameraPosition(0, 5, -10);
-        matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), video::ISurface::getTransformedAspectRatio(swapchain->getPreTransform(), WIN_W, WIN_H), 2.f, 4000.f);
-        camera = Camera(cameraPosition, core::vectorSIMDf(0, 0, 0), projectionMatrix, 10.f, 1.f);
+        hlsl::float32_t3 cameraPosition(0, 5, -10);
+        hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), hlsl::SurfaceTransform::transformedAspectRatio(swapchain->getPreTransform(), hlsl::uint16_t2(WIN_W, WIN_H)), 2.f, 4000.f);
+        camera = Camera(cameraPosition, hlsl::float32_t3(0, 0, 0), projectionMatrix, 10.f, 1.f);
 
         oracle.reportBeginFrameRecord();
 
@@ -544,8 +547,8 @@ public:
         // update camera
         {
             const auto& viewMatrix = camera.getViewMatrix();
-            const auto& viewProjectionMatrix = matrix4SIMD::concatenateBFollowedByAPrecisely(
-                video::ISurface::getSurfaceTransformationMatrix(swapchain->getPreTransform()), 
+            const auto& viewProjectionMatrix = hlsl::mul(
+                hlsl::math::linalg::promote_affine<4, 4>(hlsl::SurfaceTransform::transformMatrix(swapchain->getPreTransform())),
                 camera.getConcatenatedMatrix()
             );
 
@@ -559,17 +562,17 @@ public:
                     {
                     case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_PROJ:
                     {
-                        memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewProjectionMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                        memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewProjectionMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                     } break;
 
                     case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW:
                     {
-                        memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                        memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                     } break;
 
                     case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_INVERSE_TRANSPOSE:
                     {
-                        memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                        memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                     } break;
                     }
                 }

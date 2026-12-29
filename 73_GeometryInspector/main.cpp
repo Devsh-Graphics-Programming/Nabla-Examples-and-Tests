@@ -4,7 +4,7 @@
 #include "common.hpp"
 
 #include "../3rdparty/portable-file-dialogs/portable-file-dialogs.h"
-#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #ifdef NBL_BUILD_MITSUBA_LOADER
 #include "nbl/ext/MitsubaLoader/CSerializedLoader.h"
@@ -131,7 +131,7 @@ class GeometryInspectorApp final : public MonoWindowApplication, public BuiltinR
 				ImGuiIO& io = ImGui::GetIO();
 
 				m_cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(
-					core::radians(m_cameraSetting.fov),
+					hlsl::radians(m_cameraSetting.fov),
 					io.DisplaySize.x / io.DisplaySize.y,
 					m_cameraSetting.zFar,
 					m_cameraSetting.zNear);

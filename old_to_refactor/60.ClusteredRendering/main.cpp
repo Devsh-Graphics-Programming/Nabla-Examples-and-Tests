@@ -1,5 +1,8 @@
 #define _NBL_STATIC_LIB
-#include <nabla.h>
+#include "nabla.h"
+#include "nbl/examples/common/SharedExponentRGB.hpp"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "../common/CommonAPI.h"
 #include "CCamera.hpp"
@@ -100,8 +103,8 @@ class ClusteredRenderingSampleApp : public ApplicationBase
 
 	struct cone_t
 	{
-		core::vectorSIMDf tip;
-		core::vectorSIMDf direction; // always normalized
+		hlsl::float32_t3 tip;
+		hlsl::float32_t3 direction; // always normalized
 		float height;
 		float cosHalfAngle;
 	};
@@ -147,7 +150,7 @@ class ClusteredRenderingSampleApp : public ApplicationBase
 
 		asset::SPushConstantRange pcRange = {};
 		pcRange.offset = 0u;
-		pcRange.size = sizeof(core::matrix4SIMD);
+		pcRange.size = sizeof(hlsl::float32_t4x4);
 		pcRange.stageFlags = asset::IShader::ESS_VERTEX;
 
 		auto vertShader = createShader("../debug_draw_light_volume.vert");
@@ -440,11 +443,11 @@ class ClusteredRenderingSampleApp : public ApplicationBase
 		{
 			debugUpdateModelMatrixForLightVolume(getLightVolume(lights[lightIndex]));
 
-			core::matrix4SIMD mvp = core::concatenateBFollowedByA(camera.getConcatenatedMatrix(), debugLightVolumeModelMatrix);
+			hlsl::float32_t4x4 mvp = hlsl::math::linalg::promoted_mul(camera.getConcatenatedMatrix(), debugLightVolumeModelMatrix);
 			commandBuffer->pushConstants(
 				debugLightVolumeGraphicsPipeline->getRenderpassIndependentPipeline()->getLayout(),
 				asset::IShader::ESS_VERTEX,
-				0u, sizeof(core::matrix4SIMD), &mvp);
+				0u, sizeof(hlsl::float32_t4x4), &mvp);
 			commandBuffer->bindGraphicsPipeline(debugLightVolumeGraphicsPipeline.get());
 			commandBuffer->drawMeshBuffer(debugLightVolumeMeshBuffer.get());
 		}
@@ -466,32 +469,34 @@ class ClusteredRenderingSampleApp : public ApplicationBase
 	void debugUpdateModelMatrixForLightVolume(const cone_t& cone)
 	{
 		// Scale
-		core::vectorSIMDf scaleFactor;
+		hlsl::float32_t3 scaleFactor;
 		{
-			const float tanOuterHalfAngle = core::sqrt(core::max(1.f - (cone.cosHalfAngle * cone.cosHalfAngle), 0.f)) / cone.cosHalfAngle;
-			scaleFactor.X = (cone.height * tanOuterHalfAngle) / DEBUG_CONE_RADIUS;
-			scaleFactor.Y = cone.height / DEBUG_CONE_LENGTH;
-			scaleFactor.Z = scaleFactor.X;
+			const float tanOuterHalfAngle = hlsl::sqrt(hlsl::max(1.f - (cone.cosHalfAngle * cone.cosHalfAngle), 0.f)) / cone.cosHalfAngle;
+			scaleFactor.x = (cone.height * tanOuterHalfAngle) / DEBUG_CONE_RADIUS;
+			scaleFactor.y = cone.height / DEBUG_CONE_LENGTH;
+			scaleFactor.z = scaleFactor.x;
 		}
 
 		// Rotation
-		const core::vectorSIMDf modelSpaceConeDirection(DEBUG_CONE_DIRECTION.x, DEBUG_CONE_DIRECTION.y, DEBUG_CONE_DIRECTION.z);
-		const float angle = std::acosf(core::dot(cone.direction, modelSpaceConeDirection).x);
-		core::vectorSIMDf axis = core::normalize(core::cross(modelSpaceConeDirection, cone.direction));
+		const hlsl::float32_t3 modelSpaceConeDirection(DEBUG_CONE_DIRECTION.x, DEBUG_CONE_DIRECTION.y, DEBUG_CONE_DIRECTION.z);
+		const float angle = std::acosf(hlsl::dot(cone.direction, modelSpaceConeDirection));
+		const auto axis = hlsl::normalize(hlsl::cross(modelSpaceConeDirection, cone.direction));
 
 		// Axis of rotation of the cone doesn't pass through its tip, hence
 		// the order of transformations is a bit tricky here
 		// First apply no translation to get the cone tip after scaling and rotation
-		debugLightVolumeModelMatrix.setScaleRotationAndTranslation(
-			scaleFactor,
-			core::quaternion::fromAngleAxis(angle, axis),
-			core::vectorSIMDf(0.f));
-		const core::vectorSIMDf modelSpaceConeTip(0.f, DEBUG_CONE_LENGTH, 0.f);
-		core::vectorSIMDf scaledAndRotatedConeTip = modelSpaceConeTip;
-		debugLightVolumeModelMatrix.transformVect(scaledAndRotatedConeTip);
+		const auto rotation = hlsl::math::quaternion<float>::createFromAxisAngle(axis, angle);
+		auto linear = hlsl::_static_cast<hlsl::float32_t3x3>(rotation);
+		for (auto row = 0u; row < 3; ++row)
+			linear[row] *= scaleFactor;
+		debugLightVolumeModelMatrix = hlsl::math::linalg::promote_affine<3, 4>(linear);
+
+		const hlsl::float32_t3 modelSpaceConeTip(0.f, DEBUG_CONE_LENGTH, 0.f);
+		const auto scaledAndRotatedConeTip = hlsl::mul(linear, modelSpaceConeTip);
+
 		// Now we can apply the correct translation to the model matrix
 		// Translation
-		debugLightVolumeModelMatrix.setTranslation(cone.tip - scaledAndRotatedConeTip);
+		hlsl::math::linalg::setTranslation(debugLightVolumeModelMatrix, cone.tip - scaledAndRotatedConeTip);
 	}
 
 #else
@@ -551,21 +556,19 @@ public:
 		constexpr uint32_t MAX_LIGHT_COUNT = (1u << 22);
 		generateLights(LIGHT_COUNT);
 
-		core::vectorSIMDf cameraPosition(-157.229813, 369.800446, -19.696722, 0.000000);
-		core::vectorSIMDf cameraTarget(244.568039, 651.844543, -13.182179, 1.000000);
+		hlsl::float32_t3 cameraPosition(-157.229813, 369.800446, -19.696722);
+		hlsl::float32_t3 cameraTarget(244.568039, 651.844543, -13.182179);
 
 		const float cameraFar = 4000.f;
-		core::matrix4SIMD projectionMatrix = core::matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60), float(WIN_W) / WIN_H, 2.f, cameraFar);
+		hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.f), float(WIN_W) / WIN_H, 2.f, cameraFar);
 		camera = Camera(cameraPosition, cameraTarget, projectionMatrix, 12.5f, 2.f);
 		{
-			core::matrix4SIMD invProj;
-			if (!projectionMatrix.getInverseTransform(invProj))
+			if (hlsl::determinant(projectionMatrix) == 0.f)
 				FATAL_LOG("Camera projection matrix is not invertible!\n")
 
-			core::vector4df_SIMD topRight(1.f, 1.f, 1.f, 1.f);
-			invProj.transformVect(topRight);
+			auto topRight = hlsl::mul(hlsl::inverse(projectionMatrix), hlsl::float32_t4(1.f));
 			topRight /= topRight.w;
-			genesisVoxelExtent = 2.f * core::sqrt(topRight.x * topRight.x + topRight.y * topRight.y + topRight.z * topRight.z);
+			genesisVoxelExtent = 2.f * hlsl::length(hlsl::float32_t3(topRight));
 			assert(genesisVoxelExtent > 2.f * cameraFar);
 		}
 
@@ -1813,7 +1816,7 @@ public:
 						auto ev = *eventIt;
 						if ((ev.keyCode == ui::EKC_B) && (ev.action == ui::SKeyboardEvent::ECA_RELEASED))
 						{
-							const core::vectorSIMDf& camPos = camera.getPosition();
+							const hlsl::float32_t4 camPos(hlsl::float32_t3(camera.getPosition()), 0.f);
 							logger->log("Position (world space): (%f, %f, %f, %f)\n",
 								system::ILogger::ELL_DEBUG,
 								camPos.x, camPos.y, camPos.z, camPos.w);
@@ -1821,7 +1824,7 @@ public:
 
 						if ((ev.keyCode == ui::EKC_Q) && (ev.action == ui::SKeyboardEvent::ECA_RELEASED))
 						{
-							const core::vectorSIMDf& camPos = camera.getPosition();
+							const auto& camPos = camera.getPosition();
 							logger->log("debugActiveLightIndex: %d\n",
 								system::ILogger::ELL_DEBUG, debugActiveLightIndex);
 						}
@@ -1856,7 +1859,7 @@ public:
 						}
 						if ((ev.keyCode == ui::EKC_F) && (ev.action == ui::SKeyboardEvent::ECA_RELEASED))
 						{
-							const core::vectorSIMDf aabbCenter = camera.getPosition();
+							const hlsl::float32_t3 aabbCenter(camera.getPosition());
 							const float extent = 100.f;
 							nbl_glsl_shapes_AABB_t aabb;
 							aabb.minVx = { aabbCenter.x - (extent / 2.f), aabbCenter.y - (extent / 2.f), aabbCenter.z - (extent / 2.f) };
@@ -1871,7 +1874,7 @@ public:
 						}
 						if ((ev.keyCode == ui::EKC_G) && (ev.action == ui::SKeyboardEvent::ECA_RELEASED))
 						{
-							const core::vectorSIMDf aabbCenter = camera.getPosition();
+							const hlsl::float32_t3 aabbCenter(camera.getPosition());
 							const float extent = 100.f;
 							nbl_glsl_shapes_AABB_t aabb;
 
@@ -1909,22 +1912,21 @@ public:
 					{
 					case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_PROJ:
 					{
-						memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewProjectionMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+						memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewProjectionMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
 					} break;
 
 					case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW:
 					{
-						memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+						memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
 					} break;
 
 					case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_INVERSE_TRANSPOSE:
 					{
-						core::matrix3x4SIMD invertedTransposedViewMatrix;
-						bool invertible = viewMatrix.getSub3x3InverseTranspose(invertedTransposedViewMatrix);
-						assert(invertible);
-						invertedTransposedViewMatrix.setTranslation(camera.getPosition());
-
-						memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, invertedTransposedViewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+						const hlsl::float32_t3x3 linear(viewMatrix);
+						assert(hlsl::determinant(linear) != 0.f);
+						auto invertedTransposedViewMatrix = hlsl::math::linalg::promote_affine<3, 4>(hlsl::transpose(hlsl::inverse(linear)));
+						hlsl::math::linalg::setTranslation(invertedTransposedViewMatrix, hlsl::float32_t3(camera.getPosition()));
+						memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &invertedTransposedViewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
 					} break;
 					}
 				}
@@ -1932,7 +1934,7 @@ public:
 			commandBuffer->updateBuffer(cameraUbo.get(), 0ull, cameraUbo->getSize(), uboData.data());
 		}
 
-		const core::vectorSIMDf& cameraPosition = camera.getPosition();
+		const hlsl::float32_t3 cameraPosition(camera.getPosition());
 
 		// Todo(achal): Repurpose this to go from SHADER_READ_ONLY_OPTIMAL to GENERAL
 #if 0
@@ -2566,7 +2568,7 @@ public:
 #if 0
 		if (debugActiveLevelIndex != -1)
 		{
-			const core::vectorSIMDf camPos(-560.212585, 200.223846, -66.081284, 0.000000);
+			const hlsl::float32_t3 camPos(-560.212585, 200.223846, -66.081284);
 			nbl_glsl_shapes_AABB_t rootAABB;
 			rootAABB.minVx = { camPos.x - (genesisVoxelExtent / 2.f), camPos.y - (genesisVoxelExtent / 2.f), camPos.z - (genesisVoxelExtent / 2.f) };
 			rootAABB.maxVx = { camPos.x + (genesisVoxelExtent / 2.f), camPos.y + (genesisVoxelExtent / 2.f), camPos.z + (genesisVoxelExtent / 2.f) };
@@ -2578,8 +2580,8 @@ public:
 				// nbl_glsl_shapes_AABB_t* begin = outClipmap + ((LOD_COUNT - 1ull - level) * VOXEL_COUNT_PER_LEVEL);
 				if (level == debugActiveLevelIndex)
 				{
-					const core::vectorSIMDf extent(rootAABB.maxVx.x - rootAABB.minVx.x, rootAABB.maxVx.y - rootAABB.minVx.y, rootAABB.maxVx.z - rootAABB.minVx.z);
-					const core::vector3df voxelSideLength(extent.X / VOXEL_COUNT_PER_DIM, extent.Y / VOXEL_COUNT_PER_DIM, extent.Z / VOXEL_COUNT_PER_DIM);
+					const hlsl::float32_t3 extent(rootAABB.maxVx.x - rootAABB.minVx.x, rootAABB.maxVx.y - rootAABB.minVx.y, rootAABB.maxVx.z - rootAABB.minVx.z);
+					const auto voxelSideLength = extent / float(VOXEL_COUNT_PER_DIM);
 
 					for (uint32_t z = 0u; z < VOXEL_COUNT_PER_DIM; ++z)
 					{
@@ -2599,8 +2601,8 @@ public:
 									if (!isMidRegion)
 									{
 										nbl_glsl_shapes_AABB_t voxel;
-										voxel.minVx = { rootAABB.minVx.x + x * voxelSideLength.X, rootAABB.minVx.y + y * voxelSideLength.Y, rootAABB.minVx.z + z * voxelSideLength.Z };
-										voxel.maxVx = { voxel.minVx.x + voxelSideLength.X, voxel.minVx.y + voxelSideLength.Y, voxel.minVx.z + voxelSideLength.Z };
+										voxel.minVx = { rootAABB.minVx.x + x * voxelSideLength.x, rootAABB.minVx.y + y * voxelSideLength.y, rootAABB.minVx.z + z * voxelSideLength.z };
+										voxel.maxVx = { voxel.minVx.x + voxelSideLength.x, voxel.minVx.y + voxelSideLength.y, voxel.minVx.z + voxelSideLength.z };
 
 										debugClustersForLight.push_back(voxel);
 									}
@@ -2608,8 +2610,8 @@ public:
 								else
 								{
 									nbl_glsl_shapes_AABB_t voxel;
-									voxel.minVx = { rootAABB.minVx.x + x * voxelSideLength.X, rootAABB.minVx.y + y * voxelSideLength.Y, rootAABB.minVx.z + z * voxelSideLength.Z };
-									voxel.maxVx = { voxel.minVx.x + voxelSideLength.X, voxel.minVx.y + voxelSideLength.Y, voxel.minVx.z + voxelSideLength.Z };
+									voxel.minVx = { rootAABB.minVx.x + x * voxelSideLength.x, rootAABB.minVx.y + y * voxelSideLength.y, rootAABB.minVx.z + z * voxelSideLength.z };
+									voxel.maxVx = { voxel.minVx.x + voxelSideLength.x, voxel.minVx.y + voxelSideLength.y, voxel.minVx.z + voxelSideLength.z };
 
 									debugClustersForLight.push_back(voxel);
 								}
@@ -2756,23 +2758,16 @@ private:
 	cone_t getLightVolume(const nbl_glsl_ext_ClusteredLighting_SpotLight& light)
 	{
 		cone_t cone = {};
-		cone.tip = core::vectorSIMDf(light.position.x, light.position.y, light.position.z);
+		cone.tip = hlsl::float32_t3(light.position.x, light.position.y, light.position.z);
 
 		// get cone's height based on its contribution to the scene (intensity and attenuation)
 		{
-			core::vectorSIMDf intensity;
-			{
-				uint64_t lsb = light.intensity.x;
-				uint64_t msb = light.intensity.y;
-				const uint64_t packedIntensity = (msb << 32) | lsb;
-				const core::rgb32f rgb = core::rgb19e7_to_rgb32f(packedIntensity);
-				intensity = core::vectorSIMDf(rgb.x, rgb.y, rgb.z);
-			}
+			const auto intensity = nbl::examples::RGB19E7::decode((uint64_t(light.intensity.y) << 32) | light.intensity.x);
 
 			const float radiusSq = LIGHT_RADIUS * LIGHT_RADIUS;
 			// Taking max intensity among all the RGB components will give the largest
 			// light volume enclosing light volumes due to other components
-			const float maxIntensityComponent = core::max(core::max(intensity.r, intensity.g), intensity.b);
+			const float maxIntensityComponent = hlsl::max(hlsl::max(intensity.r, intensity.g), intensity.b);
 			const float determinant = 1.f - ((2.f * LIGHT_CONTRIBUTION_THRESHOLD) / (maxIntensityComponent * radiusSq));
 			if ((determinant > 1.f) || (determinant < -1.f))
 			{
@@ -2780,77 +2775,70 @@ private:
 				exit(-1);
 			}
 
-			cone.height = LIGHT_RADIUS * core::inversesqrt((1.f / (determinant * determinant)) - 1.f);
+			cone.height = LIGHT_RADIUS * hlsl::rsqrt((1.f / (determinant * determinant)) - 1.f);
 		}
 
 		// get cone's direction and half angle (outer half angle of spot light)
 		{
-			const core::vectorSIMDf directionXY = unpackSnorm2x16(light.direction.x);
-			const core::vectorSIMDf directionZW = unpackSnorm2x16(light.direction.y);
+			const auto directionXY = unpackSnorm2x16(light.direction.x);
+			const auto directionZW = unpackSnorm2x16(light.direction.y);
 
-			cone.direction = core::vectorSIMDf(directionXY.x, directionXY.y, directionZW.x);
+			cone.direction = hlsl::float32_t3(directionXY.x, directionXY.y, directionZW.x);
 
 			const float cosineRange = directionZW.y;
 			// Todo(achal): I cannot handle spotlights/cone intersection against AABB
 			// if it has outerHalfAngle > 90.f
 			cone.cosHalfAngle = light.outerCosineOverCosineRange * cosineRange;
-			assert(std::acosf(cone.cosHalfAngle) <= core::radians(90.f));
+			assert(std::acosf(cone.cosHalfAngle) <= hlsl::radians(90.f));
 		}
 
 		return cone;
 	}
 
-	float projectedSphericalVertex(const core::vectorSIMDf& origin, const core::vectorSIMDf& planeNormal, const core::vectorSIMDf& pos)
+	float projectedSphericalVertex(const hlsl::float32_t3& origin, const hlsl::float32_t3& planeNormal, const hlsl::float32_t3& pos)
 	{
-		return core::dot(normalize(pos - origin), planeNormal).x;
+		return hlsl::dot(hlsl::normalize(pos - origin), planeNormal);
 	}
 
-	inline core::vectorSIMDf slerp_till_cosine(const core::vectorSIMDf& start, const core::vectorSIMDf& preScaledWaypoint, float cosAngleFromStart)
+	inline hlsl::float32_t3 slerp_till_cosine(const hlsl::float32_t3& start, const hlsl::float32_t3& preScaledWaypoint, float cosAngleFromStart)
 	{
-		core::vectorSIMDf planeNormal = core::cross(start, preScaledWaypoint);
+		hlsl::float32_t3 planeNormal = hlsl::cross(start, preScaledWaypoint);
 
 		cosAngleFromStart *= 0.5;
-		const float sinAngle = sqrt(0.5 - cosAngleFromStart);
-		const float cosAngle = sqrt(0.5 + cosAngleFromStart);
+		const float sinAngle = hlsl::sqrt(0.5 - cosAngleFromStart);
+		const float cosAngle = hlsl::sqrt(0.5 + cosAngleFromStart);
 
 		planeNormal *= sinAngle;
-		const core::vectorSIMDf precompPart = core::cross(planeNormal, start) * 2.0;
+		const hlsl::float32_t3 precompPart = hlsl::cross(planeNormal, start) * 2.f;
 
-		const core::vectorSIMDf result = start + (precompPart * cosAngle + core::cross(planeNormal, precompPart));
+		const hlsl::float32_t3 result = start + (precompPart * cosAngle + hlsl::cross(planeNormal, precompPart));
 
 		return result;
 	}
 
-	inline core::vectorSIMDf getFarthestPointInFront(const nbl_glsl_shapes_AABB_t& aabb, const core::vectorSIMDf& plane)
+	inline hlsl::float32_t3 getFarthestPointInFront(const nbl_glsl_shapes_AABB_t& aabb, const hlsl::float32_t3& plane)
 	{
-		const core::vectorSIMDf lessThan(
-			(plane.x < 0.f) ? 1 : 0,
-			(plane.y < 0.f) ? 1 : 0,
-			(plane.z < 0.f) ? 1 : 0);
-
-		const core::vectorSIMDf result(
-			core::mix(aabb.maxVx.x, aabb.minVx.x, lessThan.x),
-			core::mix(aabb.maxVx.y, aabb.minVx.y, lessThan.y),
-			core::mix(aabb.maxVx.z, aabb.minVx.z, lessThan.z));
-
-		return result;
+		return hlsl::float32_t3(
+			plane.x < 0.f ? aabb.minVx.x : aabb.maxVx.x,
+			plane.y < 0.f ? aabb.minVx.y : aabb.maxVx.y,
+			plane.z < 0.f ? aabb.minVx.z : aabb.maxVx.z);
 	}
 
-	inline core::vectorSIMDf findQ(const core::vectorSIMDf& planeNormal, const cone_t& cone)
+	inline hlsl::float32_t3 findQ(const hlsl::float32_t3& planeNormal, const cone_t& cone)
 	{
 		assert(cone.cosHalfAngle > 0.f);
-		const float tanOuterHalfAngle = core::sqrt(core::max(1.f - (cone.cosHalfAngle * cone.cosHalfAngle), 0.f)) / cone.cosHalfAngle;
+		const float tanOuterHalfAngle = hlsl::sqrt(hlsl::max(1.f - (cone.cosHalfAngle * cone.cosHalfAngle), 0.f)) / cone.cosHalfAngle;
 		const float coneRadius = cone.height * tanOuterHalfAngle;
 
-		const core::vectorSIMDf m = core::cross(core::cross(planeNormal, cone.direction), cone.direction);
-		const core::vectorSIMDf farthestBasePoint = cone.tip + (cone.direction * cone.height) - (m * coneRadius); // farthest to plane's surface away from positive half-space
+		const hlsl::float32_t3 m = hlsl::cross(hlsl::cross(planeNormal, cone.direction), cone.direction);
+		const hlsl::float32_t3 farthestBasePoint = cone.tip + (cone.direction * cone.height) - (m * coneRadius); // farthest to plane's surface away from positive half-space
 		return farthestBasePoint;
 	}
 
 	//! return true if culled
 	bool cullCone(const cone_t& cone, const nbl_glsl_shapes_AABB_t& aabb)
 	{
-		float maxCosine = projectedSphericalVertex(cone.tip, cone.direction, core::vectorSIMDf(aabb.minVx.x, aabb.minVx.y, aabb.minVx.z));
+		float maxCosine = projectedSphericalVertex(cone.tip, cone.direction, hlsl::float32_t3(aabb.minVx.x, aabb.minVx.y, aabb.minVx.z));
 
 		for (uint32_t i = 1u; i < 8u; ++i)
 		{
@@ -2858,13 +2846,13 @@ private:
 			const uint32_t y = (i >> 1) & 0x1u;
 			const uint32_t z = (i >> 2) & 0x1u;
 
-			const core::vectorSIMDf aabbVertex(
+			const hlsl::float32_t3 aabbVertex(
 				(1u - x) * aabb.minVx.x + x * aabb.maxVx.x,
 				(1u - y) * aabb.minVx.y + y * aabb.maxVx.y,
 				(1u - z) * aabb.minVx.z + z * aabb.maxVx.z);
 
 			// assuming cone.direction is normalized
-			maxCosine = core::max(projectedSphericalVertex(cone.tip, cone.direction, aabbVertex), maxCosine);
+			maxCosine = hlsl::max(projectedSphericalVertex(cone.tip, cone.direction, aabbVertex), maxCosine);
 		}
 
 		const bool allVerticesOutsideCone = maxCosine < cone.cosHalfAngle;
@@ -2890,75 +2878,75 @@ private:
 				const uint32_t z = (i >> 2) & 0x1u;
 
 
-				const core::vectorSIMDf aabbVertex(
+				const hlsl::float32_t3 aabbVertex(
 					(1u - x) * aabb.minVx.x + x * aabb.maxVx.x,
 					(1u - y) * aabb.minVx.y + y * aabb.maxVx.y,
 					(1u - z) * aabb.minVx.z + z * aabb.maxVx.z);
 
-				const core::vectorSIMDf waypoint = core::normalize(aabbVertex - cone.tip);
+				const hlsl::float32_t3 waypoint = hlsl::normalize(aabbVertex - cone.tip);
 				
-				const core::vectorSIMDf normal = slerp_till_cosine(cone.direction, core::normalize(waypoint), core::sqrt(1.f - cone.cosHalfAngle * cone.cosHalfAngle));
-				if (core::dot(getFarthestPointInFront(aabb, normal) - cone.tip, normal).x < 0.f)
+				const hlsl::float32_t3 normal = slerp_till_cosine(cone.direction, hlsl::normalize(waypoint), hlsl::sqrt(1.f - cone.cosHalfAngle * cone.cosHalfAngle));
+				if (hlsl::dot(getFarthestPointInFront(aabb, normal) - cone.tip, normal) < 0.f)
 					return true;
 			}
 
 			constexpr uint32_t PLANE_COUNT = 6u;
 			vec4 planes[PLANE_COUNT];
 			{
-				auto setPlane = [](vec4& outPlane, const core::vectorSIMDf& p0, const core::vectorSIMDf& p1, const core::vectorSIMDf& p2)
+				auto setPlane = [](vec4& outPlane, const hlsl::float32_t3& p0, const hlsl::float32_t3& p1, const hlsl::float32_t3& p2)
 				{
-					core::vectorSIMDf normal = core::normalize(core::cross(p1 - p0, p2 - p0));
+					hlsl::float32_t3 normal = hlsl::normalize(hlsl::cross(p1 - p0, p2 - p0));
 
 					outPlane.x = normal.x;
 					outPlane.y = normal.y;
 					outPlane.z = normal.z;
-					outPlane.w = core::dot(normal, p0).x;
+					outPlane.w = hlsl::dot(normal, p0);
 				};
 
 				// 157
-				core::vectorSIMDf p0(aabb.maxVx.x, aabb.minVx.y, aabb.minVx.z);
-				core::vectorSIMDf p1(aabb.maxVx.x, aabb.minVx.y, aabb.maxVx.z);
-				core::vectorSIMDf p2(aabb.maxVx.x, aabb.maxVx.y, aabb.maxVx.z);
+				hlsl::float32_t3 p0(aabb.maxVx.x, aabb.minVx.y, aabb.minVx.z);
+				hlsl::float32_t3 p1(aabb.maxVx.x, aabb.minVx.y, aabb.maxVx.z);
+				hlsl::float32_t3 p2(aabb.maxVx.x, aabb.maxVx.y, aabb.maxVx.z);
 				setPlane(planes[0], p0, p1, p2);
 
 				// 013
-				p0 = core::vectorSIMDf(aabb.minVx.x, aabb.minVx.y, aabb.minVx.z);
-				p1 = core::vectorSIMDf(aabb.maxVx.x, aabb.minVx.y, aabb.minVx.z);
-				p2 = core::vectorSIMDf(aabb.maxVx.x, aabb.maxVx.y, aabb.minVx.z);
+				p0 = hlsl::float32_t3(aabb.minVx.x, aabb.minVx.y, aabb.minVx.z);
+				p1 = hlsl::float32_t3(aabb.maxVx.x, aabb.minVx.y, aabb.minVx.z);
+				p2 = hlsl::float32_t3(aabb.maxVx.x, aabb.maxVx.y, aabb.minVx.z);
 				setPlane(planes[1], p0, p1, p2);
 
 				// 402
-				p0 = core::vectorSIMDf(aabb.minVx.x, aabb.minVx.y, aabb.maxVx.z);
-				p1 = core::vectorSIMDf(aabb.minVx.x, aabb.minVx.y, aabb.minVx.z);
-				p2 = core::vectorSIMDf(aabb.minVx.x, aabb.maxVx.y, aabb.minVx.z);
+				p0 = hlsl::float32_t3(aabb.minVx.x, aabb.minVx.y, aabb.maxVx.z);
+				p1 = hlsl::float32_t3(aabb.minVx.x, aabb.minVx.y, aabb.minVx.z);
+				p2 = hlsl::float32_t3(aabb.minVx.x, aabb.maxVx.y, aabb.minVx.z);
 				setPlane(planes[2], p0, p1, p2);
 
 				// 546
-				p0 = core::vectorSIMDf(aabb.maxVx.x, aabb.minVx.y, aabb.maxVx.z);
-				p1 = core::vectorSIMDf(aabb.minVx.x, aabb.minVx.y, aabb.maxVx.z);
-				p2 = core::vectorSIMDf(aabb.minVx.x, aabb.maxVx.y, aabb.maxVx.z);
+				p0 = hlsl::float32_t3(aabb.maxVx.x, aabb.minVx.y, aabb.maxVx.z);
+				p1 = hlsl::float32_t3(aabb.minVx.x, aabb.minVx.y, aabb.maxVx.z);
+				p2 = hlsl::float32_t3(aabb.minVx.x, aabb.maxVx.y, aabb.maxVx.z);
 				setPlane(planes[3], p0, p1, p2);
 
 				// 451
-				p0 = core::vectorSIMDf(aabb.minVx.x, aabb.minVx.y, aabb.maxVx.z);
-				p1 = core::vectorSIMDf(aabb.maxVx.x, aabb.minVx.y, aabb.maxVx.z);
-				p2 = core::vectorSIMDf(aabb.maxVx.x, aabb.minVx.y, aabb.minVx.z);
+				p0 = hlsl::float32_t3(aabb.minVx.x, aabb.minVx.y, aabb.maxVx.z);
+				p1 = hlsl::float32_t3(aabb.maxVx.x, aabb.minVx.y, aabb.maxVx.z);
+				p2 = hlsl::float32_t3(aabb.maxVx.x, aabb.minVx.y, aabb.minVx.z);
 				setPlane(planes[4], p0, p1, p2);
 
 				// 762
-				p0 = core::vectorSIMDf(aabb.maxVx.x, aabb.maxVx.y, aabb.maxVx.z);
-				p1 = core::vectorSIMDf(aabb.minVx.x, aabb.maxVx.y, aabb.maxVx.z);
-				p2 = core::vectorSIMDf(aabb.minVx.x, aabb.maxVx.y, aabb.minVx.z);
+				p0 = hlsl::float32_t3(aabb.maxVx.x, aabb.maxVx.y, aabb.maxVx.z);
+				p1 = hlsl::float32_t3(aabb.minVx.x, aabb.maxVx.y, aabb.maxVx.z);
+				p2 = hlsl::float32_t3(aabb.minVx.x, aabb.maxVx.y, aabb.minVx.z);
 				setPlane(planes[5], p0, p1, p2);
 			}
 
 			for (uint32_t i = 0u; i < PLANE_COUNT; ++i)
 			{
-				const core::vectorSIMDf normal(planes[i].x, planes[i].y, planes[i].z);
+				const hlsl::float32_t3 normal(planes[i].x, planes[i].y, planes[i].z);
 
-				float farthestPoint = core::dot(normal, cone.tip).x;
-				if (core::dot(normal, cone.direction).x < cone.cosHalfAngle)
-					farthestPoint = core::max(core::dot(normal, findQ(normal, cone)).x, farthestPoint); // https://www.3dgep.com/forward-plus/#Frustum-Cone_Culling 
+				float farthestPoint = hlsl::dot(normal, cone.tip);
+				if (hlsl::dot(normal, cone.direction) < cone.cosHalfAngle)
+					farthestPoint = hlsl::max(hlsl::dot(normal, findQ(normal, cone)), farthestPoint); // https://www.3dgep.com/forward-plus/#Frustum-Cone_Culling
 				else
 					farthestPoint += (cone.height/cone.cosHalfAngle);
 
@@ -2971,8 +2959,8 @@ private:
 
 	bool doesLightIntersectAABB(const cone_t& cone, const nbl_glsl_shapes_AABB_t& aabb)
 	{
-		const core::vectorSIMDf sphereMaxPoint = cone.tip + cone.height;
-		const core::vectorSIMDf sphereMinPoint = cone.tip - cone.height;
+		const hlsl::float32_t3 sphereMaxPoint = cone.tip + cone.height;
+		const hlsl::float32_t3 sphereMinPoint = cone.tip - cone.height;
 
 		const bool condX = (aabb.minVx.x < sphereMaxPoint.x) && (sphereMinPoint.x < aabb.maxVx.x);
 		const bool condY = (aabb.minVx.y < sphereMaxPoint.y) && (sphereMinPoint.y < aabb.maxVx.y);
@@ -2983,12 +2971,12 @@ private:
 		if (!mightIntersect)
 			return false;
 
-		const core::vectorSIMDf closestPoint = core::vectorSIMDf( // on the AABB, from the center of the sphere
-			core::clamp(cone.tip.x, aabb.minVx.x, aabb.maxVx.x),
-			core::clamp(cone.tip.y, aabb.minVx.y, aabb.maxVx.y),
-			core::clamp(cone.tip.z, aabb.minVx.z, aabb.maxVx.z));
+		const hlsl::float32_t3 closestPoint = hlsl::float32_t3( // on the AABB, from the center of the sphere
+			hlsl::clamp(cone.tip.x, aabb.minVx.x, aabb.maxVx.x),
+			hlsl::clamp(cone.tip.y, aabb.minVx.y, aabb.maxVx.y),
+			hlsl::clamp(cone.tip.z, aabb.minVx.z, aabb.maxVx.z));
 
-		if (core::dot(closestPoint - cone.tip, closestPoint - cone.tip).x > (cone.height * cone.height))
+		if (hlsl::dot(closestPoint - cone.tip, closestPoint - cone.tip) > (cone.height * cone.height))
 			return false;
 
 		if (cone.cosHalfAngle <= -(1.f - 1e-3f)) // check if the intended light type was a point with spherical volume
@@ -3175,53 +3163,45 @@ private:
 	// As per: https://www.khronos.org/registry/OpenGL-Refpages/gl4/html/packUnorm.xhtml
 	inline uint32_t packSnorm2x16(const float x, const float y)
 	{
-		uint32_t x_snorm16 = (uint32_t)((uint16_t)core::round(core::clamp(x, -1.f, 1.f) * 32767.f));
-		uint32_t y_snorm16 = (uint32_t)((uint16_t)core::round(core::clamp(y, -1.f, 1.f) * 32767.f));
+		uint32_t x_snorm16 = (uint32_t)((uint16_t)hlsl::round(hlsl::clamp(x, -1.f, 1.f) * 32767.f));
+		uint32_t y_snorm16 = (uint32_t)((uint16_t)hlsl::round(hlsl::clamp(y, -1.f, 1.f) * 32767.f));
 		return ((y_snorm16 << 16) | x_snorm16);
 	};
 
 	// As per: https://www.khronos.org/registry/OpenGL-Refpages/gl4/html/unpackUnorm.xhtml
-	inline core::vectorSIMDf unpackSnorm2x16(uint32_t encoded)
+	inline hlsl::float32_t2 unpackSnorm2x16(uint32_t encoded)
 	{
-		core::vectorSIMDf result;
+		hlsl::float32_t2 result;
 
 		int16_t firstComp(encoded & 0xFFFFu);
 		int16_t secondComp((encoded >> 16) & 0xFFFFu);
-		result.x = core::clamp(firstComp / 32727.f, -1.f, 1.f);
-		result.y = core::clamp(secondComp / 32727.f, -1.f, 1.f);
+		result.x = hlsl::clamp(firstComp / 32727.f, -1.f, 1.f);
+		result.y = hlsl::clamp(secondComp / 32727.f, -1.f, 1.f);
 
 		return result;
 	};
 
-	inline float getLightImportanceMagnitude(const nbl_glsl_ext_ClusteredLighting_SpotLight& light, const core::vectorSIMDf& cameraPosition)
+	inline float getLightImportanceMagnitude(const nbl_glsl_ext_ClusteredLighting_SpotLight& light, const hlsl::float32_t3& cameraPosition)
 	{
-		core::vectorSIMDf intensity;
-		{
-			uint64_t packedIntensity = light.intensity.y;
-			packedIntensity = (packedIntensity << 32) | light.intensity.x;
-			core::rgb32f result = core::rgb19e7_to_rgb32f(packedIntensity);
-			intensity.r = result.x;
-			intensity.g = result.y;
-			intensity.b = result.z;
-		}
+		const auto intensity = nbl::examples::RGB19E7::decode((uint64_t(light.intensity.y) << 32) | light.intensity.x);
 
-		const core::vectorSIMDf lightToCamera = cameraPosition - core::vectorSIMDf(light.position.x, light.position.y, light.position.z);
-		const float lenSq = core::dot(lightToCamera, lightToCamera).x;
+		const hlsl::float32_t3 lightToCamera = cameraPosition - hlsl::float32_t3(light.position.x, light.position.y, light.position.z);
+		const float lenSq = hlsl::dot(lightToCamera, lightToCamera);
 		const float radiusSq = LIGHT_RADIUS * LIGHT_RADIUS;
-		const float attenuation = 0.5f * radiusSq * (1.f - core::inversesqrt(1.f + radiusSq / lenSq));
-		const core::vectorSIMDf importance = intensity * attenuation;
-		return core::sqrt(core::dot(importance, importance).x);
+		const float attenuation = 0.5f * radiusSq * (1.f - hlsl::rsqrt(1.f + radiusSq / lenSq));
+		const hlsl::float32_t3 importance = intensity * attenuation;
+		return hlsl::sqrt(hlsl::dot(importance, importance));
 	};
 
 	inline void generateLights(const uint32_t lightCount)
 	{
-		const float cosOuterHalfAngle = core::cos(core::radians(2.38f));
-		const float cosInnerHalfAngle = core::cos(core::radians(0.5f));
+		const float cosOuterHalfAngle = hlsl::cos(hlsl::radians(2.38f));
+		const float cosInnerHalfAngle = hlsl::cos(hlsl::radians(0.5f));
 		const float cosineRange = (cosInnerHalfAngle - cosOuterHalfAngle);
 
 		uvec2 lightDirection_encoded;
 		{
-			core::vectorSIMDf lightDirection(0.045677, 0.032760, -0.998440, 0.001499); // normalized!
+			hlsl::float32_t3 lightDirection(0.045677, 0.032760, -0.998440); // normalized!
 
 			lightDirection_encoded.x = packSnorm2x16(lightDirection.x, lightDirection.y);
 			// 1. cosineRange could technically have values in the range [-2.f,2.f] so it might
@@ -3233,18 +3213,17 @@ private:
 		}
 		uvec2 lightIntensity_encoded;
 		{
-			const core::vectorSIMDf lightIntensity = core::vectorSIMDf(5.f, 5.f, 5.f, 1.f);
-			uint64_t retval = core::rgb32f_to_rgb19e7(lightIntensity.x, lightIntensity.y, lightIntensity.z);
+			const uint64_t retval = nbl::examples::RGB19E7::encode(hlsl::float32_t3(5.f));
 			lightIntensity_encoded.x = uint32_t(retval);
 			lightIntensity_encoded.y = uint32_t(retval >> 32);
 		}
 
-		core::vectorSIMDf bottomRight(-809.f, 32.317501f, -34.f, 1.f);
-		core::vectorSIMDf topLeft(964.f, 1266.120117f, -34.f, 1.f);
-		const core::vectorSIMDf displacementBetweenLights(25.f, 25.f, 0.f);
+		hlsl::float32_t3 bottomRight(-809.f, 32.317501f, -34.f);
+		hlsl::float32_t3 topLeft(964.f, 1266.120117f, -34.f);
+		const hlsl::float32_t3 displacementBetweenLights(25.f, 25.f, 0.f);
 
-		const uint32_t gridDimX = core::floor((topLeft.x - bottomRight.x)/displacementBetweenLights.x);
-		const uint32_t gridDimY = core::floor((topLeft.y - bottomRight.y)/displacementBetweenLights.y);
+		const uint32_t gridDimX = hlsl::floor((topLeft.x - bottomRight.x)/displacementBetweenLights.x);
+		const uint32_t gridDimY = hlsl::floor((topLeft.y - bottomRight.y)/displacementBetweenLights.y);
 
 		const uint32_t maxLightCount = 2u * gridDimX * gridDimY;
 
@@ -3272,7 +3251,7 @@ private:
 				{
 					nbl_glsl_ext_ClusteredLighting_SpotLight& light = lights[absLightIdx];
 
-					const core::vectorSIMDf pos = bottomRight + displacementBetweenLights * core::vectorSIMDf(x, y);
+					const hlsl::float32_t3 pos = bottomRight + displacementBetweenLights * hlsl::float32_t3(x, y, 0.f);
 
 					light.position = { pos.x, pos.y, pos.z };
 					light.direction = lightDirection_encoded;
@@ -3288,7 +3267,7 @@ private:
 		topLeft.z = 3.f;
 		lightDirection_encoded = {};
 		{
-			const core::vectorSIMDf lightDirection = core::vectorSIMDf(0.045677, 0.032760, 0.998440, 0.001499); // normalized
+			const hlsl::float32_t3 lightDirection(0.045677, 0.032760, 0.998440); // normalized
 			lightDirection_encoded.x = packSnorm2x16(lightDirection.x, lightDirection.y);
 			lightDirection_encoded.y = packSnorm2x16(lightDirection.z, cosineRange);
 		}
@@ -3303,7 +3282,7 @@ private:
 				{
 					nbl_glsl_ext_ClusteredLighting_SpotLight& light = lights[absLightIdx];
 
-					const core::vectorSIMDf pos = bottomRight + displacementBetweenLights * core::vectorSIMDf(x, y);
+					const hlsl::float32_t3 pos = bottomRight + displacementBetweenLights * hlsl::float32_t3(x, y, 0.f);
 					light.position = { pos.x, pos.y, pos.z };
 					light.direction = lightDirection_encoded;
 					light.outerCosineOverCosineRange = cosOuterHalfAngle / cosineRange;
@@ -3734,7 +3713,7 @@ private:
 	CommonAPI::InputSystem::ChannelReader<ui::IMouseEventChannel> mouse;
 	CommonAPI::InputSystem::ChannelReader<ui::IKeyboardEventChannel> keyboard;
 
-	Camera camera = Camera(core::vectorSIMDf(0, 0, 0), core::vectorSIMDf(0, 0, 0), core::matrix4SIMD());
+	Camera camera = Camera(hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 0, 0), hlsl::float32_t4x4(1.f));
 
 #ifdef DEBUG_VIZ
 
@@ -3751,7 +3730,7 @@ private:
 	// send the model matrix (via push constants), before the next while loop comes
 	// and updates it. To remedy this, I either need FRAMES_IN_FLIGHT model matrices
 	// or some sorta CPU-GPU sync (fence?)
-	core::matrix3x4SIMD debugLightVolumeModelMatrix;
+	hlsl::float32_t3x4 debugLightVolumeModelMatrix;
 	core::vector<nbl_glsl_shapes_AABB_t> debugClustersForLight;
 #endif
 
