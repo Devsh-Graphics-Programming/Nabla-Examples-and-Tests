@@ -1,6 +1,6 @@
 #define _NBL_STATIC_LIB
 #include "nabla.h"
-#include "nbl/examples/common/SharedExponentRGB.hpp"
+#include "nbl/builtin/hlsl/format/shared_exp.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
@@ -2762,7 +2762,7 @@ private:
 
 		// get cone's height based on its contribution to the scene (intensity and attenuation)
 		{
-			const auto intensity = nbl::examples::RGB19E7::decode((uint64_t(light.intensity.y) << 32) | light.intensity.x);
+			const auto intensity = hlsl::_static_cast<hlsl::float32_t3>(hlsl::format::shared_exp<uint64_t, 3, 7>{(uint64_t(light.intensity.y) << 32) | light.intensity.x});
 
 			const float radiusSq = LIGHT_RADIUS * LIGHT_RADIUS;
 			// Taking max intensity among all the RGB components will give the largest
@@ -3183,7 +3183,7 @@ private:
 
 	inline float getLightImportanceMagnitude(const nbl_glsl_ext_ClusteredLighting_SpotLight& light, const hlsl::float32_t3& cameraPosition)
 	{
-		const auto intensity = nbl::examples::RGB19E7::decode((uint64_t(light.intensity.y) << 32) | light.intensity.x);
+		const auto intensity = hlsl::_static_cast<hlsl::float32_t3>(hlsl::format::shared_exp<uint64_t, 3, 7>{(uint64_t(light.intensity.y) << 32) | light.intensity.x});
 
 		const hlsl::float32_t3 lightToCamera = cameraPosition - hlsl::float32_t3(light.position.x, light.position.y, light.position.z);
 		const float lenSq = hlsl::dot(lightToCamera, lightToCamera);
@@ -3213,7 +3213,7 @@ private:
 		}
 		uvec2 lightIntensity_encoded;
 		{
-			const uint64_t retval = nbl::examples::RGB19E7::encode(hlsl::float32_t3(5.f));
+			const uint64_t retval = hlsl::_static_cast<hlsl::format::shared_exp<uint64_t, 3, 7>>(hlsl::float32_t3(5.f)).storage;
 			lightIntensity_encoded.x = uint32_t(retval);
 			lightIntensity_encoded.y = uint32_t(retval >> 32);
 		}

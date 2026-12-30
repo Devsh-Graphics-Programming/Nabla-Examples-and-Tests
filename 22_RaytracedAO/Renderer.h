@@ -2,7 +2,7 @@
 #define _RENDERER_INCLUDED_
 
 #include "nabla.h"
-#include "nbl/examples/geometry/TransformedBounds.hpp"
+#include "nbl/builtin/hlsl/shapes/aabb.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/ext/RadeonRays/RadeonRays.h"
 // pesky leaking defines

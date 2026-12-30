@@ -4,8 +4,8 @@
 
 #define _NBL_STATIC_LIB_
 #include "nabla.h"
-#include "nbl/examples/common/SharedExponentRGB.hpp"
-#include "nbl/examples/geometry/TransformedBounds.hpp"
+#include "nbl/builtin/hlsl/format/shared_exp.hlsl"
+#include "nbl/builtin/hlsl/shapes/aabb.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/transform.hlsl"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
@@ -659,11 +659,12 @@ class TransformationApp : public ApplicationBase
 			ttm->updateUpdateLocalTransformsDescriptorSet(device.get(),ttmDescriptorSets.updateLocal.get(),{0ull,modRangesBuf},{0ull,relTformModsBuf});
 			ttm->updateRecomputeGlobalTransformsDescriptorSet(device.get(),ttmDescriptorSets.recomputeGlobal.get(),{0ull,nodeIdsBuf});
 			core::vector<hlsl::uint64_t2> aabbs;
-			const auto aabb = nbl::examples::meshBounds(cpuMeshPlanets->getBoundingBox());
+			const auto& meshBox = cpuMeshPlanets->getBoundingBox();
+			const auto aabb = hlsl::shapes::AABB<3>{hlsl::float32_t3(meshBox.MinEdge.X, meshBox.MinEdge.Y, meshBox.MinEdge.Z), hlsl::float32_t3(meshBox.MaxEdge.X, meshBox.MaxEdge.Y, meshBox.MaxEdge.Z)};
 			for (const auto& obj : solarSystemObjectsData)
 			{
-				aabbs.emplace_back(nbl::examples::RGB18E7S3::encode(aabb.minVx * obj.scale),
-					nbl::examples::RGB18E7S3::encode(aabb.maxVx * obj.scale));
+				aabbs.emplace_back(hlsl::_static_cast<hlsl::format::shared_exp<int64_t, 3, 7>>(aabb.minVx * obj.scale).storage,
+					hlsl::_static_cast<hlsl::format::shared_exp<int64_t, 3, 7>>(aabb.maxVx * obj.scale).storage);
 			}
 			video::IGPUBuffer::SCreationParams params;
 			params.usage = core::bitflag(asset::IBuffer::EUF_STORAGE_BUFFER_BIT) | asset::IBuffer::EUF_TRANSFER_DST_BIT;

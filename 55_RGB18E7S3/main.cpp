@@ -4,7 +4,7 @@
 
 #define _NBL_STATIC_LIB_
 #include "nabla.h"
-#include "nbl/examples/common/SharedExponentRGB.hpp"
+#include "nbl/builtin/hlsl/format/shared_exp.hlsl"
 #include <iostream>
 #include <cstdio>
 
@@ -111,9 +111,9 @@ int main()
         for (size_t i = 0; i < MAX_TEST_RGB_VALUES; ++i)
         {
             const auto& rgb = ssbo.rgb[i] = getRandomRGB();
-            const auto encoded = nbl::examples::RGB18E7S3::encode(hlsl::float32_t3(rgb));
+            const auto encoded = hlsl::_static_cast<hlsl::format::shared_exp<int64_t, 3, 7>>(hlsl::float32_t3(rgb)).storage;
             ssbo.rgb_cpp_encoded[i] = encoded;
-            ssbo.rgb_cpp_decoded[i] = hlsl::float32_t4(nbl::examples::RGB18E7S3::decode(encoded), 0.f);
+            ssbo.rgb_cpp_decoded[i] = hlsl::float32_t4(hlsl::_static_cast<hlsl::float32_t3>(hlsl::format::shared_exp<int64_t, 3, 7>{encoded}), 0.f);
         }
     }
 

@@ -438,7 +438,11 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 							continue;
 						}
 
-						const auto aabbMesh = nbl::examples::meshBounds(cpumesh->getBoundingBox());
+						const auto& meshBox = cpumesh->getBoundingBox();
+						const hlsl::shapes::AABB<3> aabbMesh{
+							hlsl::float32_t3(meshBox.MinEdge.X, meshBox.MinEdge.Y, meshBox.MinEdge.Z),
+							hlsl::float32_t3(meshBox.MaxEdge.X, meshBox.MaxEdge.Y, meshBox.MaxEdge.Z)
+						};
 						// meshbuffers
 						auto cdotIt = cdot.begin();
 						auto aabbsIt = aabbs.begin();
@@ -506,7 +510,12 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 									if (i==0u)
 									{
 										if (mb==*meshBuffers.begin())
-											nbl::examples::addTransformedBox(m_sceneBound, aabbMesh, newInstanceData->tform);
+											{
+												const auto transformed = hlsl::shapes::util::transform(newInstanceData->tform, aabbMesh);
+												const auto translation = hlsl::transpose(newInstanceData->tform)[3];
+												m_sceneBound.addPoint(transformed.minVx + translation);
+												m_sceneBound.addPoint(transformed.maxVx + translation);
+											}
 										const auto& emitter = auxIt->frontEmitter;
 										if (emitter.type!=ext::MitsubaLoader::CElementEmitter::Type::INVALID)
 										{

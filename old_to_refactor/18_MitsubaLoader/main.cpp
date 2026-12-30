@@ -4,7 +4,7 @@
 
 #define _NBL_STATIC_LIB_
 #include "nabla.h"
-#include "nbl/examples/geometry/TransformedBounds.hpp"
+#include "nbl/builtin/hlsl/shapes/aabb.hlsl"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 
@@ -490,7 +490,13 @@ public:
 			for (const auto& inst : mesh_meta->m_instances)
 			{
 				// TODO: fix
-				nbl::examples::addTransformedBox(sceneBound, nbl::examples::meshBounds(cpuMesh->getBoundingBox()), inst.worldTform);
+				{
+					const auto& meshBox = cpuMesh->getBoundingBox();
+					const auto transformed = hlsl::shapes::util::transform(inst.worldTform, hlsl::shapes::AABB<3>{hlsl::float32_t3(meshBox.MinEdge.X, meshBox.MinEdge.Y, meshBox.MinEdge.Z), hlsl::float32_t3(meshBox.MaxEdge.X, meshBox.MaxEdge.Y, meshBox.MaxEdge.Z)});
+					const auto translation = hlsl::transpose(inst.worldTform)[3];
+					sceneBound.addPoint(transformed.minVx + translation);
+					sceneBound.addPoint(transformed.maxVx + translation);
+				}
 				if (auxInstanceDataIt->frontEmitter.type == ext::MitsubaLoader::CElementEmitter::AREA)
 				{
 					hlsl::float32_t3 pos;
@@ -1231,7 +1237,13 @@ public:
 //		auto auxInstanceDataIt = mesh_meta->m_instanceAuxData.begin();
 //		for (const auto& inst : mesh_meta->m_instances)
 //		{
-//			nbl::examples::addTransformedBox(sceneBound, nbl::examples::meshBounds(cpuMesh->getBoundingBox()), inst.worldTform);
+//			{
+//				const auto& meshBox = cpuMesh->getBoundingBox();
+//				const auto transformed = hlsl::shapes::util::transform(inst.worldTform, hlsl::shapes::AABB<3>{hlsl::float32_t3(meshBox.MinEdge.X, meshBox.MinEdge.Y, meshBox.MinEdge.Z), hlsl::float32_t3(meshBox.MaxEdge.X, meshBox.MaxEdge.Y, meshBox.MaxEdge.Z)});
+//				const auto translation = hlsl::transpose(inst.worldTform)[3];
+//				sceneBound.addPoint(transformed.minVx + translation);
+//				sceneBound.addPoint(transformed.maxVx + translation);
+//			}
 //			if (auxInstanceDataIt->frontEmitter.type == ext::MitsubaLoader::CElementEmitter::AREA)
 //			{
 //				hlsl::float32_t3 pos;

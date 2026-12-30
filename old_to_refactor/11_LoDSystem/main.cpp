@@ -6,7 +6,7 @@
 #include "nabla.h"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
-#include "nbl/examples/geometry/TransformedBounds.hpp"
+#include "nbl/builtin/hlsl/shapes/aabb.hlsl"
 
 #include "CCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -227,7 +227,7 @@ void addLoDTable(
                 mb->setIndexCount(oldIndexCount);
                 mb->setIndexBufferBinding(std::move(oldBinding));
             }
-            aabb = hlsl::shapes::util::union_(aabb, nbl::examples::meshBounds(batchAABB));
+            aabb = hlsl::shapes::util::union_(aabb, hlsl::shapes::AABB<3>{hlsl::float32_t3(batchAABB.MinEdge.X, batchAABB.MinEdge.Y, batchAABB.MinEdge.Z), hlsl::float32_t3(batchAABB.MaxEdge.X, batchAABB.MaxEdge.Y, batchAABB.MaxEdge.Z)});
 
             const uint32_t drawCallDWORDOffset = (di.drawCallOffset + batchID * di.drawCommandStride) / sizeof(uint32_t);
             lodInfo.drawcallInfos[batchID] = scene::ILevelOfDetailLibrary::DrawcallInfo(
