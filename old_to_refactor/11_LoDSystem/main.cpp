@@ -616,10 +616,15 @@ class LoDSystemApp : public ApplicationBase
                     );
                     const uint32_t objectCount = instanceGUIDs.size();
                     core::vector<hlsl::float32_t3x4> instanceTransforms(objectCount);
+                    // rotates around X, then Y, then Z
+                    auto rotationFromEuler = [](const float x, const float y, const float z) -> hlsl::float32_t3x3
+                    {
+                        auto aroundAxis = [](const hlsl::float32_t3& axis, const float angle) { return hlsl::_static_cast<hlsl::float32_t3x3>(hlsl::math::quaternion<float>::createFromAxisAngle(axis, angle)); };
+                        return hlsl::mul(aroundAxis(hlsl::float32_t3(0, 0, 1), z), hlsl::mul(aroundAxis(hlsl::float32_t3(0, 1, 0), y), aroundAxis(hlsl::float32_t3(1, 0, 0), x)));
+                    };
                     for (auto& tform : instanceTransforms)
                     {
-                        const auto rotation = hlsl::math::quaternion<float>::createFromYawPitchRoll(rotationDist(mt), rotationDist(mt), rotationDist(mt));
-                        tform = hlsl::math::linalg::promote_affine<3, 4>(hlsl::_static_cast<hlsl::float32_t3x3>(rotation));
+                        tform = hlsl::math::linalg::promote_affine<3, 4>(rotationFromEuler(rotationDist(mt), rotationDist(mt), rotationDist(mt)));
                         hlsl::math::linalg::setTranslation(tform, hlsl::float32_t3(posDist(mt), posDist(mt), posDist(mt)));
                     }
                     {

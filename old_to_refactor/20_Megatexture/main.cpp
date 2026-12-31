@@ -723,7 +723,7 @@ APP_CONSTRUCTOR(MegaTextureApp)
         }
 
         hlsl::float32_t3 cameraPosition(-1, 2, -10);
-        hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(90.f), float(WIN_W) / WIN_H, 0.01f, 100.f);
+        hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(1.f /* core::radians(90) truncated to 1 */, float(WIN_W) / WIN_H, 0.01f, 100.f);
         viewMatrix = hlsl::math::linalg::lhLookAt(cameraPosition, hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 1, 0));
         viewProjectionMatrix = hlsl::math::linalg::promoted_mul(projectionMatrix, viewMatrix);
     }

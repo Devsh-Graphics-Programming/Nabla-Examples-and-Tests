@@ -337,7 +337,7 @@ int main(int argc, char** argv)
     CommonAPI::InputSystem::ChannelReader<ui::IKeyboardEventChannel> keyboard;
 
     hlsl::float32_t3 cameraPosition(0, 5, -10);
-    hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.f), float(WIN_W) / WIN_H, 2.f, 4000.f);
+    hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(1.f /* core::radians(60) truncated to 1 */, float(WIN_W) / WIN_H, 2.f, 4000.f);
     Camera camera = Camera(cameraPosition, hlsl::float32_t3(0, 0, 0), projectionMatrix, 10.f, 1.f);
     
     video::CDumbPresentationOracle oracle;

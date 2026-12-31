@@ -560,7 +560,7 @@ public:
 		hlsl::float32_t3 cameraTarget(244.568039, 651.844543, -13.182179);
 
 		const float cameraFar = 4000.f;
-		hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.f), float(WIN_W) / WIN_H, 2.f, cameraFar);
+		hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(1.f /* core::radians(60) truncated to 1 */, float(WIN_W) / WIN_H, 2.f, cameraFar);
 		camera = Camera(cameraPosition, cameraTarget, projectionMatrix, 12.5f, 2.f);
 		{
 			if (hlsl::determinant(projectionMatrix) == 0.f)
@@ -3163,8 +3163,8 @@ private:
 	// As per: https://www.khronos.org/registry/OpenGL-Refpages/gl4/html/packUnorm.xhtml
 	inline uint32_t packSnorm2x16(const float x, const float y)
 	{
-		uint32_t x_snorm16 = (uint32_t)((uint16_t)hlsl::round(hlsl::clamp(x, -1.f, 1.f) * 32767.f));
-		uint32_t y_snorm16 = (uint32_t)((uint16_t)hlsl::round(hlsl::clamp(y, -1.f, 1.f) * 32767.f));
+		uint32_t x_snorm16 = (uint32_t)((uint16_t)hlsl::floor(hlsl::clamp(x, -1.f, 1.f) * 32767.f + 0.5f));
+		uint32_t y_snorm16 = (uint32_t)((uint16_t)hlsl::floor(hlsl::clamp(y, -1.f, 1.f) * 32767.f + 0.5f));
 		return ((y_snorm16 << 16) | x_snorm16);
 	};
 

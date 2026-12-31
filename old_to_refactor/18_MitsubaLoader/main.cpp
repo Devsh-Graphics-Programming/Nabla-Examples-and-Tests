@@ -476,13 +476,13 @@ public:
 					}
 				}
 				const hlsl::float32_t3x3 linear(tform);
-				const auto edge0 = hlsl::mul(linear, v[1] - v[0]);
-				const auto edge1 = hlsl::mul(linear, v[2] - v[0]);
+				const hlsl::float32_t3x3 cofactors(hlsl::cross(linear[1], linear[2]), hlsl::cross(linear[2], linear[0]), hlsl::cross(linear[0], linear[1]));
+				const auto differentialElementCrossProduct = hlsl::mul(hlsl::transpose(cofactors), hlsl::cross(v[1] - v[0], v[2] - v[0]));
 
 				//outputs position in model space
 				_outAvgPos /= static_cast<float>(triCount) * 3.f;
 
-				return 0.5f * hlsl::length(hlsl::cross(edge0, edge1));
+				return 0.5f * hlsl::length(differentialElementCrossProduct);
 			};
 
 			const auto* mesh_meta = globalMeta->getAssetSpecificMetadata(cpuMesh.get());
