@@ -3,10 +3,10 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include "nbl/builtin/hlsl/limits.hlsl"
 #include <iostream>
 #include <cstdio>
 #include <nabla.h>
+#include "nbl/builtin/hlsl/limits.hlsl"
 
 #include "CommandLineHandler.hpp"
 #include "nbl/asset/filters/dithering/CPrecomputedDither.h"

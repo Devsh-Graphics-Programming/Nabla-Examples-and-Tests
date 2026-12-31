@@ -1,8 +1,8 @@
-﻿#include "nbl/builtin/hlsl/limits.hlsl"
-#include <numeric>
+﻿#include <numeric>
 #include <filesystem>
 
 #include "Renderer.h"
+#include "nbl/builtin/hlsl/limits.hlsl"
 #include "nbl/builtin/hlsl/glsl_compat/core.hlsl"
 
 #include "nbl/ext/ScreenShot/ScreenShot.h"
@@ -438,11 +438,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 							continue;
 						}
 
-						const auto& meshBox = cpumesh->getBoundingBox();
-						const hlsl::shapes::AABB<3> aabbMesh{
-							hlsl::float32_t3(meshBox.MinEdge.X, meshBox.MinEdge.Y, meshBox.MinEdge.Z),
-							hlsl::float32_t3(meshBox.MaxEdge.X, meshBox.MaxEdge.Y, meshBox.MaxEdge.Z)
-						};
+						const hlsl::shapes::AABB<3> aabbMesh = cpumesh->getBoundingBox();
 						// meshbuffers
 						auto cdotIt = cdot.begin();
 						auto aabbsIt = aabbs.begin();
