@@ -29,9 +29,9 @@ enum E_SSBO
 #include "nbl/nblpack.h"
 struct alignas(16) SShaderStorageBufferObject
 {
-    hlsl::float32_t4 rgb[MAX_TEST_RGB_VALUES]; //! buffer generated and filled on cpp side
-    hlsl::float32_t4 rgb_cpp_decoded[MAX_TEST_RGB_VALUES];
-    hlsl::float32_t4 rgb_glsl_decoded[MAX_TEST_RGB_VALUES];
+    hlsl::float32_t4 rgb[MAX_TEST_RGB_VALUES] = {}; //! buffer generated and filled on cpp side
+    hlsl::float32_t4 rgb_cpp_decoded[MAX_TEST_RGB_VALUES] = {};
+    hlsl::float32_t4 rgb_glsl_decoded[MAX_TEST_RGB_VALUES] = {};
 
     uint64_t rgb_cpp_encoded[MAX_TEST_RGB_VALUES];
     uint64_t rgb_glsl_encoded[MAX_TEST_RGB_VALUES];

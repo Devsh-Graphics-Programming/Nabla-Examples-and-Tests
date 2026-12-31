@@ -355,7 +355,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 							for (auto i=0u; i<approxVxCount; i++)
 							{
 								meshBuffer->getAttribute(&dst[i].normal,normalAttr,i);
-								hlsl::float32_t4 uv;
+								hlsl::float32_t4 uv = hlsl::float32_t4(0.f);
 								meshBuffer->getAttribute(uv,2u,i);
 								dst[i].u = uv.x;
 								dst[i].v = uv.y;
@@ -1849,7 +1849,7 @@ bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, c
 		m_raytraceCommonData.textureFootprintFactor = hlsl::rsqrt(hlsl::min<float>(m_framesDispatched ? m_framesDispatched:1u,Renderer::AntiAliasingSequenceLength));
 		
 		// work out the inverse of the Rotation component of the View applied before Projection
-		hlsl::float32_t4x4 viewDirReconFactorsT;
+		hlsl::float32_t4x4 viewDirReconFactorsT = hlsl::float32_t4x4(1.f);
 		{
 			auto viewRotation = m_prevView;
 			hlsl::math::linalg::setTranslation(viewRotation, hlsl::float32_t3(0.f));

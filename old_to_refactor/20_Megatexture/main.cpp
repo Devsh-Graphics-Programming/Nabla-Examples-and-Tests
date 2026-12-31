@@ -174,13 +174,13 @@ constexpr uint32_t TEX_OF_INTEREST_CNT = 6u;
 struct SPushConstants
 {
     //Ka
-    hlsl::float32_t4 ambient;
+    hlsl::float32_t4 ambient = hlsl::float32_t4(0.f);
     //Kd
-    hlsl::float32_t4 diffuse;
+    hlsl::float32_t4 diffuse = hlsl::float32_t4(0.f);
     //Ks
-    hlsl::float32_t4 specular;
+    hlsl::float32_t4 specular = hlsl::float32_t4(0.f);
     //Ke
-    hlsl::float32_t4 emissive;
+    hlsl::float32_t4 emissive = hlsl::float32_t4(0.f);
     uint64_t map_data[TEX_OF_INTEREST_CNT];
     //Ns, specular exponent in phong model
     float shininess = 32.f;
@@ -305,8 +305,8 @@ public:
     
     core::smart_refctd_ptr<nbl::video::IGPUCommandBuffer> commandBuffers[1];
     
-    hlsl::float32_t3x4 viewMatrix;
-    hlsl::float32_t4x4 viewProjectionMatrix;
+    hlsl::float32_t3x4 viewMatrix = hlsl::float32_t3x4(1.f);
+    hlsl::float32_t4x4 viewProjectionMatrix = hlsl::float32_t4x4(1.f);
     
     std::map<RENDERPASS_INDEPENDENT_PIPELINE_ADRESS, core::smart_refctd_ptr<video::IGPUGraphicsPipeline>> gpuPipelines;
     const asset::CMTLMetadata::CRenderpassIndependentPipeline* pipelineMetadata;

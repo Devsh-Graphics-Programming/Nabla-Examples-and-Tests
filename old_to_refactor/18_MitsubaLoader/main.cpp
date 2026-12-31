@@ -185,8 +185,8 @@ static auto createImageView(const std::string& path, IAssetManager* am, ILogical
 //std430-compatible
 struct SLight
 {
-	hlsl::float32_t4 position;
-	hlsl::float32_t4 intensity;
+	hlsl::float32_t4 position = hlsl::float32_t4(0.f);
+	hlsl::float32_t4 intensity = hlsl::float32_t4(0.f);
 } PACK_STRUCT;
 #include "nbl/nblunpack.h"
 

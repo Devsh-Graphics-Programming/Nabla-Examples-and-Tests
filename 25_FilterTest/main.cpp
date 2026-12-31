@@ -353,7 +353,7 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 							for (uint32_t x=0u; x<extent.width; ++x)
 							{
 								const hlsl::uint32_t4 texCoord(x,y,z,layer);
-								hlsl::uint32_t4 dummy;
+								hlsl::uint32_t4 dummy = hlsl::uint32_t4(0u);
 								const void* encodedPixel = image->getTexelBlockData(mipLevel,texCoord,dummy);
 
 								double decodedPixel[4];

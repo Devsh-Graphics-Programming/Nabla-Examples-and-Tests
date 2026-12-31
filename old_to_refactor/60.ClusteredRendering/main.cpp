@@ -103,8 +103,8 @@ class ClusteredRenderingSampleApp : public ApplicationBase
 
 	struct cone_t
 	{
-		hlsl::float32_t3 tip;
-		hlsl::float32_t3 direction; // always normalized
+		hlsl::float32_t3 tip = hlsl::float32_t3(0.f);
+		hlsl::float32_t3 direction = hlsl::float32_t3(0.f); // always normalized
 		float height;
 		float cosHalfAngle;
 	};
@@ -3730,7 +3730,7 @@ private:
 	// send the model matrix (via push constants), before the next while loop comes
 	// and updates it. To remedy this, I either need FRAMES_IN_FLIGHT model matrices
 	// or some sorta CPU-GPU sync (fence?)
-	hlsl::float32_t3x4 debugLightVolumeModelMatrix;
+	hlsl::float32_t3x4 debugLightVolumeModelMatrix = hlsl::float32_t3x4(1.f);
 	core::vector<nbl_glsl_shapes_AABB_t> debugClustersForLight;
 #endif
 

@@ -65,7 +65,7 @@ void main()
 )===";
 
 struct InstanceData {
-	alignas(16) hlsl::float32_t3 color;
+	alignas(16) hlsl::float32_t3 color = hlsl::float32_t3(0.f);
 	alignas(16) hlsl::float32_t3x4 modelMatrix = hlsl::float32_t3x4(1.f);
 };
 
@@ -76,7 +76,7 @@ struct SolarSystemObject {
 	float yRotationSpeed = 0.0f;
 	float zRotationSpeed = 0.0f;
 	float scale = 1.0f;
-	hlsl::float32_t3 initialRelativePosition;
+	hlsl::float32_t3 initialRelativePosition = hlsl::float32_t3(0.f);
 	hlsl::float32_t3x4 matForChildren = hlsl::float32_t3x4(1.f);
 
 	hlsl::float32_t3x4 getTform() const
@@ -963,7 +963,7 @@ class TransformationApp : public ApplicationBase
 		double dt = 0; //! render loop
 		std::chrono::steady_clock::time_point lastTime;
 
-		hlsl::float32_t4x4 viewProj;
+		hlsl::float32_t4x4 viewProj = hlsl::float32_t4x4(1.f);
 };
 
 NBL_COMMON_API_MAIN(TransformationApp)
