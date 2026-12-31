@@ -1140,7 +1140,7 @@ private:
 			proceduralGeoms.push_back(sphere);
 			const auto sphereMin = sphere.center - sphere.radius;
 			const auto sphereMax = sphere.center + sphere.radius;
-			proceduralGeometries[i] = Aabb(sphereMin.x, sphereMin.y, sphereMin.z, sphereMax.x, sphereMax.y, sphereMax.z);
+			proceduralGeometries[i] = Aabb{ sphereMin, sphereMax };
 		}
 
 		{

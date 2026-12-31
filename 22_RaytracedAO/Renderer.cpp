@@ -417,7 +417,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 
 					constexpr uint32_t kIndicesPerTriangle = 3u;
 					core::vector<CPUMeshPacker::CombinedDataOffsetTable> cdot(mdiBoundMax);
-					core::vector<core::aabbox3df> aabbs(mdiBoundMax);
+					core::vector<hlsl::shapes::AABB<3>> aabbs(mdiBoundMax);
 					MDICall* mdiCall = nullptr;
 					core::vector<int32_t> fatIndicesForRR(maxTrisBatch*kIndicesPerTriangle);
 					for (const auto& asset : contents)
@@ -493,13 +493,13 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 										newInstanceData->determinantSignBit ^= 0x80000000u;
 
 									auto& c = cullData.emplace_back();
-									c.aabbMinEdge.x = batchAABB.MinEdge.X;
-									c.aabbMinEdge.y = batchAABB.MinEdge.Y;
-									c.aabbMinEdge.z = batchAABB.MinEdge.Z;
+									c.aabbMinEdge.x = batchAABB.minVx.x;
+									c.aabbMinEdge.y = batchAABB.minVx.y;
+									c.aabbMinEdge.z = batchAABB.minVx.z;
 									c.batchInstanceGUID = batchInstanceGUID;
-									c.aabbMaxEdge.x = batchAABB.MaxEdge.X;
-									c.aabbMaxEdge.y = batchAABB.MaxEdge.Y;
-									c.aabbMaxEdge.z = batchAABB.MaxEdge.Z;
+									c.aabbMaxEdge.x = batchAABB.maxVx.x;
+									c.aabbMaxEdge.y = batchAABB.maxVx.y;
+									c.aabbMaxEdge.z = batchAABB.maxVx.z;
 									c.drawCommandGUID = drawCommandGUID;
 
 									rrInstances.emplace_back() = rr->CreateInstance(rrShapes.back());
