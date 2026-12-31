@@ -131,7 +131,7 @@ class GeometryInspectorApp final : public MonoWindowApplication, public BuiltinR
 				ImGuiIO& io = ImGui::GetIO();
 
 				m_cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(
-					core::radians(m_cameraSetting.fov),
+					hlsl::radians(m_cameraSetting.fov),
 					io.DisplaySize.x / io.DisplaySize.y,
 					m_cameraSetting.zFar,
 					m_cameraSetting.zNear);

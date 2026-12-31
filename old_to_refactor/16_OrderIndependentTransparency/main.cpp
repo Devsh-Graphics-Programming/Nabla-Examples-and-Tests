@@ -6,6 +6,8 @@
 #include <iostream>
 #include <cstdio>
 #include <nabla.h>
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "CCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -70,7 +72,7 @@ public:
 
     CommonAPI::InputSystem::ChannelReader<IMouseEventChannel> mouse;
     CommonAPI::InputSystem::ChannelReader<IKeyboardEventChannel> keyboard;
-    Camera camera = Camera(vectorSIMDf(0, 0, 0), vectorSIMDf(0, 0, 0), matrix4SIMD());
+    Camera camera = Camera(hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 0, 0), hlsl::float32_t4x4(1.f));
 
     using RENDERPASS_INDEPENDENT_PIPELINE_ADRESS = size_t;
     std::map<RENDERPASS_INDEPENDENT_PIPELINE_ADRESS, core::smart_refctd_ptr<video::IGPUGraphicsPipeline>> gpuPipelines;
@@ -436,9 +438,9 @@ public:
             }
         }
 
-        core::vectorSIMDf cameraPosition(0, 5, -10);
-        matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.1, 1000);
-        camera = Camera(cameraPosition, core::vectorSIMDf(0, 0, 0), projectionMatrix, 10.f, 1.f);
+        hlsl::float32_t3 cameraPosition(0, 5, -10);
+        hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.1f, 1000.f);
+        camera = Camera(cameraPosition, hlsl::float32_t3(0, 0, 0), projectionMatrix, 10.f, 1.f);
         lastTime = std::chrono::steady_clock::now();
 
         frameDataFilled = false;
@@ -568,10 +570,9 @@ public:
 
         commandBuffer->beginRenderPass(&beginInfo, nbl::asset::ESC_INLINE);
 
-        core::matrix3x4SIMD modelMatrix;
-        modelMatrix.setTranslation(nbl::core::vectorSIMDf(0, 0, 0, 0));
+        hlsl::float32_t3x4 modelMatrix(1.f);
 
-        core::matrix4SIMD mvp = core::concatenateBFollowedByA(viewProjectionMatrix, modelMatrix);
+        hlsl::float32_t4x4 mvp = hlsl::math::linalg::promoted_mul(viewProjectionMatrix, modelMatrix);
 
         core::vector<uint8_t> uboData(gpuubo->getSize());
         for (const auto& shdrIn : pipelineMetadata->m_inputSemantics)
@@ -582,17 +583,17 @@ public:
                 {
                 case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_PROJ:
                 {
-                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, mvp.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &mvp[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                 } break;
 
                 case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW:
                 {
-                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                 } break;
 
                 case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_INVERSE_TRANSPOSE:
                 {
-                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                 } break;
                 }
             }

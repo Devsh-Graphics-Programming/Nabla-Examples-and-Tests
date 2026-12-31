@@ -2,6 +2,8 @@
 #define _RENDERER_INCLUDED_
 
 #include "nabla.h"
+#include "nbl/builtin/hlsl/shapes/aabb.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/ext/RadeonRays/RadeonRays.h"
 // pesky leaking defines
 #undef PI
@@ -43,7 +45,7 @@ class Renderer : public nbl::core::IReferenceCounted, public nbl::core::Interfac
 			float cascadeLuminanceBase,
 			float cascadeLuminanceStart,
 			const float Emin,
-			const nbl::core::vector<nbl::core::vectorSIMDf>& clipPlanes={}
+			const nbl::core::vector<nbl::hlsl::float32_t4>& clipPlanes={}
 		);
 
 		void resetSampleAndFrameCounters();
@@ -193,9 +195,9 @@ class Renderer : public nbl::core::IReferenceCounted, public nbl::core::Interfac
 				nbl::core::smart_refctd_ptr<nbl::video::IGPUBufferView> bufferView;
 		} sampleSequence;
 
-		nbl::core::matrix3x4SIMD m_prevView;
-		nbl::core::matrix4x3 m_prevCamTform;
-		nbl::core::aabbox3df m_sceneBound;
+		nbl::hlsl::float32_t3x4 m_prevView;
+		nbl::hlsl::float32_t3x4 m_prevCamTform;
+		nbl::hlsl::shapes::AABB<3> m_sceneBound;
 		uint32_t m_framesDispatched;
 		float m_maxAreaLightLuma;
 		vec2 m_rcpPixelSize;

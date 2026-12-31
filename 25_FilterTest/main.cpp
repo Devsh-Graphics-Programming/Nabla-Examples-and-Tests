@@ -3,6 +3,7 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #include "nbl/application_templates/BasicMultiQueueApplication.hpp"
+#include "nbl/builtin/hlsl/functional.hlsl"
 
 // TODO: these should come from <nabla.h> and nbl/asset/asset.h find out why they don't
 #include "nbl/asset/filters/CRegionBlockFunctorFilter.h"
@@ -263,16 +264,16 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 					using convert_filter_t = asset::CSwizzleAndConvertImageFilter<asset::EF_UNKNOWN, asset::EF_UNKNOWN, asset::DefaultSwizzle, Dither, Normalization, Clamp>;
 
 					typename convert_filter_t::state_type filterState = {};
-					filterState.extentLayerCount = core::vectorSIMDu32(
+					filterState.extentLayerCount = hlsl::uint32_t4(
 						inImageExtent.width-m_inOffsetBaseLayer.x,
 						inImageExtent.height-m_inOffsetBaseLayer.y,
 						inImageExtent.depth- m_inOffsetBaseLayer.z,
 						m_inImage->getCreationParameters().arrayLayers-m_inOffsetBaseLayer.w
 					);
-					assert((static_cast<core::vectorSIMDi32>(filterState.extentLayerCount) > core::vectorSIMDi32(0)).all());
+					assert(hlsl::all(hlsl::greater<hlsl::int32_t4>()(hlsl::int32_t4(filterState.extentLayerCount), hlsl::int32_t4(0))));
 
-					filterState.inOffsetBaseLayer = reinterpret_cast<const core::vectorSIMDu32&>(m_inOffsetBaseLayer);
-					filterState.outOffsetBaseLayer = reinterpret_cast<const core::vectorSIMDu32&>(m_outOffsetBaseLayer);
+					filterState.inOffsetBaseLayer = m_inOffsetBaseLayer;
+					filterState.outOffsetBaseLayer = m_outOffsetBaseLayer;
 					filterState.inMipLevel = 0;
 					filterState.outMipLevel = 0;
 					filterState.inImage = m_inImage.get();
@@ -351,8 +352,8 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 							for (uint32_t y=0u; y<extent.height; ++y)
 							for (uint32_t x=0u; x<extent.width; ++x)
 							{
-								const core::vectorSIMDu32 texCoord(x,y,z,layer);
-								core::vectorSIMDu32 dummy;
+								const hlsl::uint32_t4 texCoord(x,y,z,layer);
+								hlsl::uint32_t4 dummy = hlsl::uint32_t4(0u);
 								const void* encodedPixel = image->getTexelBlockData(mipLevel,texCoord,dummy);
 
 								double decodedPixel[4];
@@ -642,7 +643,7 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 								viewCreationParams.format = format;
 								intermediateAlphaView = device->createImageView(std::move(viewCreationParams));
 
-								normalizationScratchSize = core::roundUp<uint16_t>(
+								normalizationScratchSize = hlsl::roundUp<uint16_t>(
 									CComputeBlit::getNormalizationByteSize(pipelines,format,layerCount),
 									device->getPhysicalDevice()->getLimits().bufferViewAlignment
 								);
@@ -1014,7 +1015,7 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 								for (uint64_t i = 0; i < m_outImageDim[0]; ++i)
 								{
 									const uint64_t pixelIndex = (k * m_outImageDim[1] * m_outImageDim[0]) + (j * m_outImageDim[0]) + i;
-									core::vectorSIMDu32 dummy;
+									hlsl::uint32_t4 dummy(0u);
 
 									const void* cpuEncodedPixel = cpuBytePtr + (layer * layerSize) + pixelIndex * asset::getTexelOrBlockBytesize(outImageFormat);
 									const void* gpuEncodedPixel = gpuBytePtr + (layer * layerSize) + pixelIndex * asset::getTexelOrBlockBytesize(outImageFormat);
@@ -1035,7 +1036,7 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 										if (std::isnan(gpuDecodedPixel[ch]) || std::isinf(gpuDecodedPixel[ch]))
 											__debugbreak();
 
-										const auto diff = std::abs(cpuDecodedPixel[ch]-gpuDecodedPixel[ch]) / core::max(core::max(core::abs(cpuDecodedPixel[ch]),core::abs(gpuDecodedPixel[ch])),exp2(-16.f));
+										const auto diff = std::abs(cpuDecodedPixel[ch]-gpuDecodedPixel[ch]) / hlsl::max(hlsl::max(hlsl::abs(cpuDecodedPixel[ch]),hlsl::abs(gpuDecodedPixel[ch])),hlsl::exp2(-16.0));
 										if (diff>0.01f)
 											__debugbreak();
 		#endif
@@ -1049,7 +1050,7 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 
 					// compute alpha coverage
 					const uint64_t totalPixelCount = static_cast<uint64_t>(m_outImageDim[2]) * m_outImageDim[1] * m_outImageDim[0] * layerCount;
-					const double RMSE = core::sqrt(sqErr / totalPixelCount);
+					const double RMSE = hlsl::sqrt(sqErr / totalPixelCount);
 					m_parentApp->m_logger->log("RMSE: %f", system::ILogger::ELL_INFO, RMSE);
 
 					constexpr double MaxAllowedRMSE = 0.0046; // arbitrary
@@ -1089,7 +1090,7 @@ class BlitFilterTestApp final : public virtual application_templates::BasicMulti
 					const auto strides = region->getByteStrides(blockInfo);
 					uint8_t* src = reinterpret_cast<uint8_t*>(m_inImage->getBuffer()->getPointer());
 					uint8_t* dst = reinterpret_cast<uint8_t*>(outImage->getBuffer()->getPointer());
-					auto copyFromLevel0 = [src, dst, &blockInfo, region, strides](uint64_t dstByteOffset, vectorSIMDu32 coord)
+					auto copyFromLevel0 = [src, dst, &blockInfo, region, strides](uint64_t dstByteOffset, hlsl::uint32_t4 coord)
 					{
 						const uint64_t srcByteOffset = region->getByteOffset(coord, strides);
 						memcpy(dst+dstByteOffset, src+srcByteOffset, blockInfo.getBlockByteSize());

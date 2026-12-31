@@ -11,6 +11,8 @@
 #include "nbl/ext/Cameras/CCameraMouseKeyboardPresets.hpp"
 #include "nbl/ext/Cameras/CFPSCamera.hpp"
 #include "../common/CommonAPI.h"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 using namespace nbl;
 using namespace asset;
@@ -22,12 +24,12 @@ using SATFilter = CSummedAreaTableImageFilter<false>;
 
 static core::smart_refctd_ptr<ICPUBuffer> computeLuminancePdf(smart_refctd_ptr<ICPUImage> envmap, float* normalizationFactor)
 {
-	const core::vector2d<uint32_t> envmapExtent = { envmap->getCreationParameters().extent.width, envmap->getCreationParameters().extent.height };
+	const hlsl::uint32_t2 envmapExtent = { envmap->getCreationParameters().extent.width, envmap->getCreationParameters().extent.height };
 	const uint32_t channelCount = getFormatChannelCount(envmap->getCreationParameters().format);
 	
-	const core::vector2d<uint32_t> pdfDomainExtent = { envmapExtent.X, envmapExtent.Y };
+	const hlsl::uint32_t2 pdfDomainExtent = { envmapExtent.x, envmapExtent.y };
 
-	const size_t outBufferSize = pdfDomainExtent.X * pdfDomainExtent.Y * sizeof(double);
+	const size_t outBufferSize = pdfDomainExtent.x * pdfDomainExtent.y * sizeof(double);
 	core::smart_refctd_ptr<ICPUBuffer> outBuffer = ICPUBuffer::create({ outBufferSize });
 
 	const double luminanceScales[4] = { 0.2126729 , 0.7151522, 0.0721750, 0.0 };
@@ -37,11 +39,11 @@ static core::smart_refctd_ptr<ICPUBuffer> computeLuminancePdf(smart_refctd_ptr<I
 
 	double pdfSum = 0.0;
 
-	for (uint32_t y = 0; y < pdfDomainExtent.Y; ++y)
+	for (uint32_t y = 0; y < pdfDomainExtent.y; ++y)
 	{
-		const double sinTheta = core::sin(core::PI<double>() * ((y + 0.5) / (double)pdfDomainExtent.Y));
+		const double sinTheta = hlsl::sin(hlsl::numbers::pi<double> * ((y + 0.5) / (double)pdfDomainExtent.y));
 
-		for (uint32_t x = 0; x < pdfDomainExtent.X; ++x)
+		for (uint32_t x = 0; x < pdfDomainExtent.x; ++x)
 		{
 			double result = 0.0;
 			for (uint32_t ch = 0; ch < channelCount; ++ch)
@@ -54,7 +56,7 @@ static core::smart_refctd_ptr<ICPUBuffer> computeLuminancePdf(smart_refctd_ptr<I
 	}
 
 	if (normalizationFactor)
-		*normalizationFactor = (pdfDomainExtent.X * pdfDomainExtent.Y)/(pdfSum*2.0*core::PI<double>()*core::PI<double>());
+		*normalizationFactor = (pdfDomainExtent.x * pdfDomainExtent.y)/(pdfSum*2.0*hlsl::numbers::pi<double>*hlsl::numbers::pi<double>);
 
 	return outBuffer;
 }
@@ -304,7 +306,7 @@ public:
 
 		const auto cameraPosition = hlsl::float64_t3(-0.0889001, 0.678913, -4.01774);
 		const auto cameraTarget = hlsl::float64_t3(1.80119, 0.515374, -0.410544);
-		cameraProjection = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.03125f, 200.0f);
+		cameraProjection = hlsl::math::thin_lens::lhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.03125f, 200.0f);
 		camera = core::make_smart_refctd_ptr<ext::cameras::CFPSCamera>(cameraPosition, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpLeftHanded());
 		if (!camera->setLookAt(cameraPosition, cameraTarget, hlsl::float64_t3(0.0, 1.0, 0.0)))
 			return logFail("Could not initialize camera orientation!");
@@ -356,7 +358,7 @@ public:
 			envmapImageView = cpu2gpu.getGPUObjectsFromAssets(&cpuEnvmapImageView.get(), &cpuEnvmapImageView.get() + 1u, cpu2gpuParams)->front();
 			cpu2gpuParams.waitForCreationToComplete();
 
-			const core::vector2d<uint32_t> pdfDomainExtent = { envmapImage->getCreationParameters().extent.width, envmapImage->getCreationParameters().extent.height };
+			const hlsl::uint32_t2 pdfDomainExtent = { envmapImage->getCreationParameters().extent.width, envmapImage->getCreationParameters().extent.height };
 
 			core::smart_refctd_ptr<ICPUImage> conditionalCdfImage = nullptr;
 			core::smart_refctd_ptr<ICPUBuffer> conditionalIntegrals = nullptr;
@@ -364,7 +366,7 @@ public:
 				// Create ICPUImage from the buffer for the input image to the SAT filter
 				auto luminanceImageParams = envmapImage->getCreationParameters();
 				luminanceImageParams.format = EF_R64_SFLOAT;
-				luminanceImageParams.extent = { pdfDomainExtent.X, pdfDomainExtent.Y, 1 };
+				luminanceImageParams.extent = { pdfDomainExtent.x, pdfDomainExtent.y, 1 };
 
 				auto luminanceImageRegions = core::make_refctd_dynamic_array<core::smart_refctd_dynamic_array<ICPUImage::SBufferCopy>>(1ull);
 				luminanceImageRegions->begin()->bufferOffset = 0ull;
@@ -379,7 +381,7 @@ public:
 				luminanceImage->setBufferAndRegions(core::smart_refctd_ptr(luminancePdfBuffer), luminanceImageRegions);
 
 				// Create out image
-				const size_t conditionalCdfBufferSize = pdfDomainExtent.X * pdfDomainExtent.Y * sizeof(double);
+				const size_t conditionalCdfBufferSize = pdfDomainExtent.x * pdfDomainExtent.y * sizeof(double);
 				core::smart_refctd_ptr<ICPUBuffer> conditionalCdfBuffer = ICPUBuffer::create({ conditionalCdfBufferSize });
 				memset(conditionalCdfBuffer->getPointer(), 0, conditionalCdfBufferSize);
 
@@ -416,23 +418,23 @@ public:
 				// From the outImage you gotta extract integrals and normalize
 				double* conditionalCdfPixel = (double*)conditionalCdfImage->getBuffer()->getPointer();
 
-				conditionalIntegrals = ICPUBuffer::create({ pdfDomainExtent.Y * sizeof(double) });
+				conditionalIntegrals = ICPUBuffer::create({ pdfDomainExtent.y * sizeof(double) });
 				double* conditionalIntegralsPixel = (double*)conditionalIntegrals->getPointer();
-				for (uint32_t y = 0; y < pdfDomainExtent.Y; ++y)
+				for (uint32_t y = 0; y < pdfDomainExtent.y; ++y)
 				{
-					// printf("\n Conditional Integral[%d] = %f", y, conditionalCdfPixel[y * pdfDomainExtent.X + (pdfDomainExtent.X - 1)]);
-					*conditionalIntegralsPixel++ = conditionalCdfPixel[y * pdfDomainExtent.X + (pdfDomainExtent.X - 1)];
+					// printf("\n Conditional Integral[%d] = %f", y, conditionalCdfPixel[y * pdfDomainExtent.x + (pdfDomainExtent.x - 1)]);
+					*conditionalIntegralsPixel++ = conditionalCdfPixel[y * pdfDomainExtent.x + (pdfDomainExtent.x - 1)];
 				}
 
 				conditionalCdfPixel = (double*)conditionalCdfImage->getBuffer()->getPointer();
 				conditionalIntegralsPixel = (double*)conditionalIntegrals->getPointer();
 
 				// now normalize
-				for (uint32_t y = 0; y < pdfDomainExtent.Y; ++y)
+				for (uint32_t y = 0; y < pdfDomainExtent.y; ++y)
 				{
-					for (uint32_t x = 0; x < pdfDomainExtent.X; ++x)
+					for (uint32_t x = 0; x < pdfDomainExtent.x; ++x)
 					{
-						conditionalCdfPixel[y * pdfDomainExtent.X + x] /= conditionalIntegralsPixel[y];
+						conditionalCdfPixel[y * pdfDomainExtent.x + x] /= conditionalIntegralsPixel[y];
 					}
 				}
 			}
@@ -446,7 +448,7 @@ public:
 				inParams.flags = static_cast<asset::IImage::E_CREATE_FLAGS>(0u);
 				inParams.type = IImage::ET_1D;
 				inParams.format = asset::EF_R64_SFLOAT;
-				inParams.extent = { pdfDomainExtent.Y, 1, 1 };
+				inParams.extent = { pdfDomainExtent.y, 1, 1 };
 				inParams.mipLevels = 1u;
 				inParams.arrayLayers = 1u;
 				inParams.samples = asset::ICPUImage::ESCF_1_BIT;
@@ -501,10 +503,10 @@ public:
 				// From the outImage you gotta extract integral and normalize
 				double* marginalCdfPixel = (double*)marginalCdfImage->getBuffer()->getPointer();
 
-				marginalIntegral = marginalCdfPixel[pdfDomainExtent.Y - 1];
+				marginalIntegral = marginalCdfPixel[pdfDomainExtent.y - 1];
 
 				// now normalize
-				for (uint32_t y = 0; y < pdfDomainExtent.Y; ++y)
+				for (uint32_t y = 0; y < pdfDomainExtent.y; ++y)
 				{
 					// printf("\n MarginalCDFPixel[%d] = %f", y, marginalCdfPixel[y]);
 					marginalCdfPixel[y] /= marginalIntegral;
@@ -517,51 +519,51 @@ public:
 			// Computing LUTs
 
 			const uint32_t phiPdfLUTChannelCount = 2u; // phi and pdf
-			const size_t phiPdfLUTBufferSize = pdfDomainExtent.X * pdfDomainExtent.Y * phiPdfLUTChannelCount * sizeof(float);
+			const size_t phiPdfLUTBufferSize = pdfDomainExtent.x * pdfDomainExtent.y * phiPdfLUTChannelCount * sizeof(float);
 			core::smart_refctd_ptr<ICPUBuffer> phiPdfLUTBuffer = ICPUBuffer::create({ phiPdfLUTBufferSize });
 			memset(phiPdfLUTBuffer->getPointer(), 0, phiPdfLUTBufferSize);
 
 			const uint32_t thetaLUTChannelCount = 1u; // theta
-			const size_t thetaLUTBufferSize = pdfDomainExtent.Y * thetaLUTChannelCount * sizeof(float);
+			const size_t thetaLUTBufferSize = pdfDomainExtent.y * thetaLUTChannelCount * sizeof(float);
 			core::smart_refctd_ptr<ICPUBuffer> thetaLUTBuffer = ICPUBuffer::create({ thetaLUTBufferSize });
 			memset(thetaLUTBuffer->getPointer(), 0, thetaLUTBufferSize);
 
 			float* phiPdfLUTPixel = (float*)phiPdfLUTBuffer->getPointer();
 			float* thetaLUTPixel = (float*)thetaLUTBuffer->getPointer();
 
-			core::vector2d<double> xi(0.0, 0.0);
-			core::vector2d<double> xiRemapped = { 0.0, 0.0 };
-			for (uint32_t y = 0; y < pdfDomainExtent.Y; ++y)
+			hlsl::float64_t2 xi(0.0, 0.0);
+			hlsl::float64_t2 xiRemapped = { 0.0, 0.0 };
+			for (uint32_t y = 0; y < pdfDomainExtent.y; ++y)
 			{
-				xi.Y = (y + 0.5) / (double)pdfDomainExtent.Y;
+				xi.y = (y + 0.5) / (double)pdfDomainExtent.y;
 
-				int32_t yoffset = bisectionSearch((double*)marginalCdfImage->getBuffer()->getPointer(), pdfDomainExtent.Y, xi.Y, &xiRemapped.Y);
+				int32_t yoffset = bisectionSearch((double*)marginalCdfImage->getBuffer()->getPointer(), pdfDomainExtent.y, xi.y, &xiRemapped.y);
 				const uint32_t rowToSample = (uint32_t)(yoffset + 1);
-				assert(rowToSample < pdfDomainExtent.Y);
+				assert(rowToSample < pdfDomainExtent.y);
 				double marginalPdf = ((double*)conditionalIntegrals->getPointer())[rowToSample] / marginalIntegral;
 
-				const double theta = xiRemapped.Y * core::PI<double>();
+				const double theta = xiRemapped.y * hlsl::numbers::pi<double>;
 				*thetaLUTPixel++ = (float)theta;
 
-				for (uint32_t x = 0; x < pdfDomainExtent.X; ++x)
+				for (uint32_t x = 0; x < pdfDomainExtent.x; ++x)
 				{
-					xi.X = (x + 0.5) / (double)pdfDomainExtent.X;
+					xi.x = (x + 0.5) / (double)pdfDomainExtent.x;
 
-					const int32_t xoffset = bisectionSearch((double*)conditionalCdfImage->getBuffer()->getPointer() + rowToSample * pdfDomainExtent.X, pdfDomainExtent.X, xi.X, &xiRemapped.X);
+					const int32_t xoffset = bisectionSearch((double*)conditionalCdfImage->getBuffer()->getPointer() + rowToSample * pdfDomainExtent.x, pdfDomainExtent.x, xi.x, &xiRemapped.x);
 					const uint32_t colToSample = (uint32_t)(xoffset + 1);
-					assert(colToSample < pdfDomainExtent.X);
-					const double conditionalPdf = ((double*)luminancePdfBuffer->getPointer())[rowToSample * pdfDomainExtent.X + colToSample] / ((double*)conditionalIntegrals->getPointer())[rowToSample];
+					assert(colToSample < pdfDomainExtent.x);
+					const double conditionalPdf = ((double*)luminancePdfBuffer->getPointer())[rowToSample * pdfDomainExtent.x + colToSample] / ((double*)conditionalIntegrals->getPointer())[rowToSample];
 
-					const double phi = xiRemapped.X * 2.0 * core::PI<double>();
-					const double pdf = (core::sin(theta) == 0.0) ? 0.0 : (marginalPdf * conditionalPdf) / (2.0 * core::PI<double>() * core::PI<double>() * core::sin(theta));
+					const double phi = xiRemapped.x * 2.0 * hlsl::numbers::pi<double>;
+					const double pdf = (hlsl::sin(theta) == 0.0) ? 0.0 : (marginalPdf * conditionalPdf) / (2.0 * hlsl::numbers::pi<double> * hlsl::numbers::pi<double> * hlsl::sin(theta));
 
 					*phiPdfLUTPixel++ = (float)phi;
 					*phiPdfLUTPixel++ = (float)pdf;
 				}
 			}
 
-			phiPdfLUTImageView = getLUTGPUImageViewFromBuffer(phiPdfLUTBuffer, IGPUImage::ET_2D, asset::EF_R32G32_SFLOAT, { pdfDomainExtent.X, pdfDomainExtent.Y, 1 }, IGPUImageView::ET_2D);
-			thetaLUTImageView = getLUTGPUImageViewFromBuffer(thetaLUTBuffer, IGPUImage::ET_1D, asset::EF_R32_SFLOAT, { pdfDomainExtent.Y, 1, 1 }, IGPUImageView::ET_1D);
+			phiPdfLUTImageView = getLUTGPUImageViewFromBuffer(phiPdfLUTBuffer, IGPUImage::ET_2D, asset::EF_R32G32_SFLOAT, { pdfDomainExtent.x, pdfDomainExtent.y, 1 }, IGPUImageView::ET_2D);
+			thetaLUTImageView = getLUTGPUImageViewFromBuffer(thetaLUTBuffer, IGPUImage::ET_1D, asset::EF_R32_SFLOAT, { pdfDomainExtent.y, 1, 1 }, IGPUImageView::ET_1D);
 		}
 
 		smart_refctd_ptr<IGPUBufferView> gpuSequenceBufferView;
@@ -849,14 +851,13 @@ public:
 		scissor.extent = { WIN_W, WIN_H };
 		commandBuffer->setScissor(0u, 1u, &scissor);
 
-		core::matrix3x4SIMD modelMatrix;
-		modelMatrix.setTranslation(nbl::core::vectorSIMDf(0, 0, 0, 0));
-		core::matrix4SIMD mvp = core::concatenateBFollowedByA(viewProjectionMatrix, modelMatrix);
+		hlsl::float32_t3x4 modelMatrix(1.f);
+		hlsl::float32_t4x4 mvp = hlsl::math::linalg::promoted_mul(viewProjectionMatrix, modelMatrix);
 
 		SBasicViewParameters uboContents;
-		memcpy(uboContents.MVP, mvp.pointer(), sizeof(float) * 4u * 4u);
-		memcpy(uboContents.MV, viewProjectionMatrix.pointer(), sizeof(float) * 4u * 3u);
-		memcpy(uboContents.NormalMat, viewProjectionMatrix.pointer(), sizeof(float) * 4u * 3u);
+		memcpy(uboContents.MVP, &mvp[0][0], sizeof(float) * 4u * 4u);
+		memcpy(uboContents.MV, &viewProjectionMatrix[0][0], sizeof(float) * 4u * 3u);
+		memcpy(uboContents.NormalMat, &viewProjectionMatrix[0][0], sizeof(float) * 4u * 3u);
 
 		commandBuffer->updateBuffer(gpuubo.get(), 0ull, sizeof(uboContents), &uboContents);
 

@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <chrono>
 #include "nabla.h"
+#include "nbl/builtin/hlsl/limits.hlsl"
 #include "nbl/core/core.h"
+#include "nbl/builtin/hlsl/cpp_compat/matrix.hlsl"
 #include "nbl/ext/MitsubaLoader/CMitsubaLoader.h"
 
 #define PROPER_CMD_ARGUMENTS_AMOUNT 17
@@ -347,7 +349,7 @@ class CommandLineHandler
 			return rawVariables[id][DTEA_COLOR_FILE].value()[0];
 		}
 		
-		nbl::core::matrix3x4SIMD getCameraTransform(uint64_t id = 0);
+		nbl::hlsl::float32_t3x4 getCameraTransform(uint64_t id = 0);
 
 		auto getDenoiserExposureBias(uint64_t id = 0)
 		{
@@ -386,7 +388,7 @@ class CommandLineHandler
 			{
 				const auto& stringVec = rawVariables[id][num].value();
 				for (const auto& str : stringVec)
-					values.push_back(str=="AutoexposureOff" ? nbl::core::nan<float>():std::stof(str));
+					values.push_back(str=="AutoexposureOff" ? nbl::hlsl::bit_cast<float>(nbl::hlsl::numeric_limits<float>::quiet_NaN):std::stof(str));
 			}
 			
 			return std::make_pair(num, values);
@@ -499,7 +501,7 @@ class CommandLineHandler
 		nbl::core::vector<std::optional<std::string>> colorChannelNameBundle;
 		nbl::core::vector<std::optional<std::string>> albedoChannelNameBundle;
 		nbl::core::vector<std::optional<std::string>> normalChannelNameBundle;
-		nbl::core::vector<std::optional<nbl::core::matrix3x4SIMD>> cameraTransformBundle;
+		nbl::core::vector<std::optional<nbl::hlsl::float32_t3x4>> cameraTransformBundle;
 		nbl::core::vector<std::optional<float>> denoiserExposureBiasBundle;
 		nbl::core::vector<std::optional<float>> denoiserBlendFactorBundle;
 		nbl::core::vector<std::optional<std::string>> bloomPsfFileNameBundle;

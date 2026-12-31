@@ -375,7 +375,7 @@ public:
 		//-------------------------------------
 		{
 			m_cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(
-				core::radians(m_cameraSetting.fov),
+				hlsl::radians(m_cameraSetting.fov),
 				float(WIN_W) / float(WIN_H),
 				m_cameraSetting.zNear, m_cameraSetting.zFar);
 			// Initial position of the camera
@@ -441,7 +441,7 @@ public:
 
 	inline void workLoopBody() override
 	{
-		const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+		const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 		// wait if we are way too ahead
 		if (m_realFrameIx >= framesInFlight)
 		{
@@ -787,7 +787,7 @@ private:
 				hlsl::float32_t3x4 transform;
 				if (degrees != 0.f)
 				{
-					const auto rotation = hlsl::math::quaternion<hlsl::float32_t>::createFromAxisAngle(axis, core::radians(degrees));
+					const auto rotation = hlsl::math::quaternion<hlsl::float32_t>::createFromAxisAngle(axis, hlsl::radians(degrees));
 					transform = hlsl::math::linalg::promote_affine<3, 4, 3, 3>(hlsl::_static_cast<hlsl::float32_t3x3>(rotation));
 				}
 				else

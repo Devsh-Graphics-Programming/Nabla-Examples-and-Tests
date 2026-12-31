@@ -276,7 +276,7 @@ class ITester
       const uint32_t dispatchSizeX = m_testBatchCount;
       m_cmdbuf->reset(video::IGPUCommandBuffer::RESET_FLAGS::NONE);
       m_cmdbuf->begin(video::IGPUCommandBuffer::USAGE::NONE);
-      m_cmdbuf->beginDebugMarker("test", core::vector4df_SIMD(0, 1, 0, 1));
+      m_cmdbuf->beginDebugMarker("test", hlsl::float32_t4(0.f, 1.f, 0.f, 1.f));
       m_cmdbuf->bindComputePipeline(m_pipeline.get());
       m_cmdbuf->bindDescriptorSets(nbl::asset::EPBP_COMPUTE, m_pplnLayout.get(), 0, 1, &m_ds.get());
       m_cmdbuf->dispatch(dispatchSizeX, 1, 1);
@@ -421,7 +421,10 @@ class ITester
    template<typename T>
    bool compareTestValues(const T& lhs, const T& rhs, const float64_t maxRelativeDifference, const float64_t maxAbsoluteDifference)
    {
-      return lhs == rhs;
+      if constexpr (hlsl::concepts::Vector<T>)
+         return hlsl::all(lhs == rhs);
+      else
+         return lhs == rhs;
    }
 
    // `approx::absRelEqual` follows IEEE and never matches NaN, but the expected and tested values producing NaN for the same input is a match

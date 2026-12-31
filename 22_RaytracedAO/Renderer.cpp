@@ -2,6 +2,8 @@
 #include <filesystem>
 
 #include "Renderer.h"
+#include "nbl/builtin/hlsl/limits.hlsl"
+#include "nbl/builtin/hlsl/glsl_compat/core.hlsl"
 
 #include "nbl/ext/ScreenShot/ScreenShot.h"
 #include "nbl/ext/FullScreenTriangle/FullScreenTriangle.h"
@@ -37,10 +39,10 @@ auto fillIotaDescriptorBindingDeclarations = [](auto* outBindings, uint32_t acce
 Renderer::Renderer(IVideoDriver* _driver, IAssetManager* _assetManager, scene::ISceneManager* _smgr, bool deferDenoise, bool useDenoiser) :
 		m_useDenoiser(useDenoiser), m_deferDenoise(deferDenoise), m_driver(_driver), m_smgr(_smgr), m_assetManager(_assetManager),
 		m_rrManager(ext::RadeonRays::Manager::create(m_driver)),
-		m_prevView(), m_prevCamTform(), m_sceneBound(FLT_MAX,FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX,-FLT_MAX), m_maxAreaLightLuma(0.f),
+		m_prevView(1.f), m_prevCamTform(1.f), m_sceneBound(hlsl::shapes::AABB<3>::create()), m_maxAreaLightLuma(0.f),
 		m_framesDispatched(0u), m_rcpPixelSize{0.f,0.f},
-		m_staticViewData{ {0u,0u},0u,0u,0u,0u,false,core::infinity<float>(),{}}, m_raytraceCommonData{0.f,0u,0u,0u,core::matrix3x4SIMD()},
-		m_indirectDrawBuffers{nullptr},m_cullPushConstants{core::matrix4SIMD(),1.f,0u,0u,0u},m_cullWorkGroups(0u),
+		m_staticViewData{ {0u,0u},0u,0u,0u,0u,false,hlsl::bit_cast<float>(hlsl::numeric_limits<float>::infinity),{}}, m_raytraceCommonData{0.f,0u,0u,0u,hlsl::float32_t3x4(1.f)},
+		m_indirectDrawBuffers{nullptr},m_cullPushConstants{hlsl::float32_t4x4(1.f),1.f,0u,0u,0u},m_cullWorkGroups(0u),
 		m_raygenWorkGroups{0u,0u},m_colorBuffer(nullptr),
 		m_envMapImportanceSampling(_driver)
 {
@@ -353,7 +355,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 							for (auto i=0u; i<approxVxCount; i++)
 							{
 								meshBuffer->getAttribute(&dst[i].normal,normalAttr,i);
-								core::vectorSIMDf uv;
+								hlsl::float32_t4 uv = hlsl::float32_t4(0.f);
 								meshBuffer->getAttribute(uv,2u,i);
 								dst[i].u = uv.x;
 								dst[i].v = uv.y;
@@ -361,7 +363,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 						}
 
 						const uint32_t mdiBound = cpump->calcMDIStructMaxCount(meshBuffers.begin(),meshBuffers.end());
-						mdiBoundMax = core::max(mdiBound,mdiBoundMax);
+						mdiBoundMax = hlsl::max<decltype(mdiBoundMax)>(mdiBound, mdiBoundMax);
 						batchInstanceBoundTotal += mdiBound*instanceCount;
 
 						meshBuffersToProcess.insert(meshBuffersToProcess.end(),meshBuffers.begin(),meshBuffers.end());
@@ -415,7 +417,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 
 					constexpr uint32_t kIndicesPerTriangle = 3u;
 					core::vector<CPUMeshPacker::CombinedDataOffsetTable> cdot(mdiBoundMax);
-					core::vector<core::aabbox3df> aabbs(mdiBoundMax);
+					core::vector<hlsl::shapes::AABB<3>> aabbs(mdiBoundMax);
 					MDICall* mdiCall = nullptr;
 					core::vector<int32_t> fatIndicesForRR(maxTrisBatch*kIndicesPerTriangle);
 					for (const auto& asset : contents)
@@ -436,7 +438,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 							continue;
 						}
 
-						const auto aabbMesh = cpumesh->getBoundingBox();
+						const hlsl::shapes::AABB<3> aabbMesh = cpumesh->getBoundingBox();
 						// meshbuffers
 						auto cdotIt = cdot.begin();
 						auto aabbsIt = aabbs.begin();
@@ -478,7 +480,7 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 									//assert(instanceData.begin()[instanceID].worldTform==newInstanceData->tform); TODO: later
 									newInstanceData->padding0 = firstIndex;
 									newInstanceData->padding1 = reinterpret_cast<const uint32_t&>(cdotIt->attribInfo[posAttrID]);
-									newInstanceData->determinantSignBit = core::bitfieldInsert(
+									newInstanceData->determinantSignBit = hlsl::glsl::bitfieldInsert(
 										newInstanceData->determinantSignBit,
 										reinterpret_cast<const uint32_t&>(cdotIt->attribInfo[combinedNormalUVAttributeIx]),
 										0u,31u
@@ -487,13 +489,13 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 										newInstanceData->determinantSignBit ^= 0x80000000u;
 
 									auto& c = cullData.emplace_back();
-									c.aabbMinEdge.x = batchAABB.MinEdge.X;
-									c.aabbMinEdge.y = batchAABB.MinEdge.Y;
-									c.aabbMinEdge.z = batchAABB.MinEdge.Z;
+									c.aabbMinEdge.x = batchAABB.minVx.x;
+									c.aabbMinEdge.y = batchAABB.minVx.y;
+									c.aabbMinEdge.z = batchAABB.minVx.z;
 									c.batchInstanceGUID = batchInstanceGUID;
-									c.aabbMaxEdge.x = batchAABB.MaxEdge.X;
-									c.aabbMaxEdge.y = batchAABB.MaxEdge.Y;
-									c.aabbMaxEdge.z = batchAABB.MaxEdge.Z;
+									c.aabbMaxEdge.x = batchAABB.maxVx.x;
+									c.aabbMaxEdge.y = batchAABB.maxVx.y;
+									c.aabbMaxEdge.z = batchAABB.maxVx.z;
 									c.drawCommandGUID = drawCommandGUID;
 
 									rrInstances.emplace_back() = rr->CreateInstance(rrShapes.back());
@@ -504,7 +506,12 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 									if (i==0u)
 									{
 										if (mb==*meshBuffers.begin())
-											m_sceneBound.addInternalBox(core::transformBoxEx(aabbMesh,newInstanceData->tform));
+											{
+												const auto transformed = hlsl::shapes::util::transform(newInstanceData->tform, aabbMesh);
+												const auto translation = hlsl::transpose(newInstanceData->tform)[3];
+												m_sceneBound.addPoint(transformed.minVx + translation);
+												m_sceneBound.addPoint(transformed.maxVx + translation);
+											}
 										const auto& emitter = auxIt->frontEmitter;
 										if (emitter.type!=ext::MitsubaLoader::CElementEmitter::Type::INVALID)
 										{
@@ -545,12 +552,12 @@ Renderer::InitializationData Renderer::initSceneObjects(const SAssetBundle& mesh
 					}
 				}
 				printf("[INFO] Scene Bound: %f,%f,%f -> %f,%f,%f\n",
-					m_sceneBound.MinEdge.X,
-					m_sceneBound.MinEdge.Y,
-					m_sceneBound.MinEdge.Z,
-					m_sceneBound.MaxEdge.X,
-					m_sceneBound.MaxEdge.Y,
-					m_sceneBound.MaxEdge.Z
+					m_sceneBound.minVx.x,
+					m_sceneBound.minVx.y,
+					m_sceneBound.minVx.z,
+					m_sceneBound.maxVx.x,
+					m_sceneBound.maxVx.y,
+					m_sceneBound.maxVx.z
 				);
 				instanceDataDescPtr->buffer = {0u,cullData.size()*sizeof(ext::MitsubaLoader::instance_data_t)};
 				instanceDataDescPtr->desc = std::move(newInstanceDataBuffer); // TODO: trim the buffer
@@ -636,7 +643,7 @@ void Renderer::initSceneNonAreaLights(Renderer::InitializationData& initData)
 {
 	core::smart_refctd_ptr<IGPUBuffer> paramsBuffer;
 	{
-		core::vector<core::vectorSIMDf> params({core::vectorSIMDf(0.0f,0.0f,0.0f,1.f)});
+		core::vector<hlsl::float32_t4> params({hlsl::float32_t4(0.0f,0.0f,0.0f,1.f)});
 		for (const auto& emitter : m_globalMeta->m_global.m_emitters)
 		{
 			float weight = 0.f;
@@ -644,7 +651,7 @@ void Renderer::initSceneNonAreaLights(Renderer::InitializationData& initData)
 			{
 				case ext::MitsubaLoader::CElementEmitter::Type::CONSTANT:
 				{
-					params.front() += emitter.constant.radiance;
+					params.front() += hlsl::float32_t4(emitter.constant.radiance, 0.f);
 					break;
 				}
 				case ext::MitsubaLoader::CElementEmitter::Type::ENVMAP:
@@ -655,11 +662,10 @@ void Renderer::initSceneNonAreaLights(Renderer::InitializationData& initData)
 					std::cout << "\tSamplingWeight = " << emitter.envmap.samplingWeight << std::endl;
 					// LOAD file relative to the XML
 					std::cout << "\tFileName = " << emitter.envmap.filename.svalue << std::endl;
-					core::matrix3x4SIMD invTform;
-					emitter.transform.matrix.extractSub3x4().getInverse(invTform);
-					params.push_back(invTform.rows[0]);
-					params.push_back(invTform.rows[1]);
-					params.push_back(invTform.rows[2]);
+					const hlsl::float32_t3x4 invTform(hlsl::inverse(emitter.transform.matrix));
+					params.push_back(invTform[0]);
+					params.push_back(invTform[1]);
+					params.push_back(invTform[2]);
 					break;
 				}
 				case ext::MitsubaLoader::CElementEmitter::Type::INVALID:
@@ -683,7 +689,7 @@ void Renderer::initSceneNonAreaLights(Renderer::InitializationData& initData)
 			//initData.lights.push_back(light);
 		}
 		reinterpret_cast<uint32_t&>(params.front().w) = params.size()/3;
-		paramsBuffer = m_driver->createFilledDeviceLocalGPUBufferOnDedMem(sizeof(core::vectorSIMDf)*params.size(),params.data());
+		paramsBuffer = m_driver->createFilledDeviceLocalGPUBufferOnDedMem(sizeof(hlsl::float32_t4)*params.size(),params.data());
 	}
 	const auto& envMapCPUImages = m_globalMeta->m_global.m_envMapImages;
 	
@@ -697,13 +703,13 @@ void Renderer::initSceneNonAreaLights(Renderer::InitializationData& initData)
 		{
 			const auto& extent = envmapCpuImage->getCreationParameters().extent;
 			// I could upscale 2x2 if detecting a rotation, but should have used Cubemaps or Octahedral mapping instead 
-			newWidth = core::max<uint32_t>(core::max<uint32_t>(extent.width,extent.height<<1u),newWidth);
+			newWidth = hlsl::max<uint32_t>(hlsl::max<uint32_t>(extent.width,extent.height<<1u),newWidth);
 		}
 		constexpr uint32_t kMaxEnvMapSize = 16u << 10u;
-		newWidth = core::roundUpToPoT<uint32_t>(core::min<uint32_t>(newWidth,kMaxEnvMapSize));
+		newWidth = hlsl::roundUpToPoT<uint32_t>(hlsl::min<uint32_t>(newWidth,kMaxEnvMapSize));
 
 		// full mipchain would be `MSB+1` but we want it to stop at 4x2
-		const auto mipLevels = core::findMSB(newWidth)-1;
+		const auto mipLevels = hlsl::findMSB(newWidth)-1;
 
 		IGPUImage::SCreationParams imgInfo;
 		imgInfo.format = colorFormat;
@@ -822,7 +828,7 @@ void Renderer::initSceneNonAreaLights(Renderer::InitializationData& initData)
 		m_driver->bindComputePipeline(pipeline.get());
 		m_driver->bindDescriptorSets(EPBP_COMPUTE,pipeline->getLayout(),0u,1u,&descriptorSet.get(),nullptr);
 		const auto xGroups = (newWidth-1u)/WORKGROUP_DIM+1u;
-		m_driver->dispatch(xGroups,core::max(xGroups>>1u,1u),1u);
+		m_driver->dispatch(xGroups,hlsl::max(xGroups>>1u,1u),1u);
 
 		// always needs doing after rendering
 		// TODO: better filter and GPU accelerated
@@ -1005,7 +1011,7 @@ void Renderer::initSceneResources(SAssetBundle& meshes, nbl::io::path&& _sampleS
 
 			// resolve
 			{
-				SPushConstantRange range{ISpecializedShader::ESS_COMPUTE,0u,sizeof(core::matrix3x4SIMD)+sizeof(nbl_glsl_RWMC_ReweightingParameters)};
+				SPushConstantRange range{ISpecializedShader::ESS_COMPUTE,0u,sizeof(hlsl::float32_t3x4)+sizeof(nbl_glsl_RWMC_ReweightingParameters)};
 				m_resolvePipelineLayout = m_driver->createGPUPipelineLayout(&range,&range+1,core::smart_refctd_ptr(m_resolveDSLayout));
 				m_resolveDS = m_driver->createGPUDescriptorSet(core::smart_refctd_ptr(m_resolveDSLayout));
 			}
@@ -1108,7 +1114,7 @@ void Renderer::initSceneResources(SAssetBundle& meshes, nbl::io::path&& _sampleS
 			// Mantissa is only 23 bits, and primary sample space low discrepancy sequence will start to produce duplicates
 			// near 1.0 with exponent -1 after the sample count passes 2^24 elements.
 			// Another limiting factor is our encoding of sample sequences, we only use 21bits per channel, so no duplicates till 2^21 samples.
-			maxSensorSamples = core::min(0x1u<<21u,maxSensorSamples);
+			maxSensorSamples = hlsl::min<uint32_t>(0x1u << 21u, maxSensorSamples);
 			if (cachedQuantizedDimensions>=quantizedDimensions && cachedSampleCount>=maxSensorSamples)
 				sampleSequence.createBufferView(m_driver,std::move(cachebuff));
 			else
@@ -1154,19 +1160,19 @@ void Renderer::deinitSceneResources()
 	m_resolvePipelineLayout = nullptr;
 
 	m_cullWorkGroups = 0u;
-	m_cullPushConstants = {core::matrix4SIMD(),1.f,0u,0u,0u};
+	m_cullPushConstants = {hlsl::float32_t4x4(1.f),1.f,0u,0u,0u};
 	m_cullDS = nullptr;
 	m_mdiDrawCalls.clear();
 	m_indirectDrawBuffers[1] = m_indirectDrawBuffers[0] = nullptr;
 	m_indexBuffer = nullptr;
 
-	m_raytraceCommonData = { 0.f,0u,0u,0u,core::matrix3x4SIMD() };
-	m_sceneBound = core::aabbox3df(FLT_MAX, FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX);
+	m_raytraceCommonData = { 0.f,0u,0u,0u,hlsl::float32_t3x4(1.f) };
+	m_sceneBound = hlsl::shapes::AABB<3>::create();
 	m_maxAreaLightLuma = 0.f;
 	
 	m_finalEnvmap = nullptr;
 	m_envMapImportanceSampling.deinitResources();
-	m_staticViewData = {{0u,0u},0u,0u,0u,0u,false,core::infinity<float>(),{}};
+	m_staticViewData = {{0u,0u},0u,0u,0u,0u,false,hlsl::bit_cast<float>(hlsl::numeric_limits<float>::infinity),{}};
 
 	auto rr = m_rrManager->getRadeonRaysAPI();
 	rr->DetachAll();
@@ -1213,7 +1219,7 @@ void Renderer::initScreenSizedResources(
 	float cascadeLuminanceBase,
 	float cascadeLuminanceStart,
 	const float Emin,
-	const nbl::core::vector<nbl::core::vectorSIMDf>& clipPlanes
+	const nbl::core::vector<nbl::hlsl::float32_t4>& clipPlanes
 )
 {
 	float maxEmitterRadianceLuma;
@@ -1236,16 +1242,16 @@ void Renderer::initScreenSizedResources(
 	}
 	else
 	{
-		cascadeCount = core::min(cascadeCount,MaxCascades);
+		cascadeCount = hlsl::min<uint32_t>(cascadeCount, MaxCascades);
 		const float cascadeSegmentCount = cascadeCount-1;
 		// base is the power increment between each successive cascade, first cascade starts at Emin or 1/cascadeLuminanceBase^segmentCount scaled to max emitter radiance
 		const bool baseIsKnown = cascadeLuminanceBase>std::numeric_limits<float>::min();
-		if (core::isnan<float>(cascadeLuminanceStart))
+		if (hlsl::isnan<float>(cascadeLuminanceStart))
 			cascadeLuminanceStart = baseIsKnown ? (maxEmitterRadianceLuma*std::pow(cascadeLuminanceBase,-cascadeSegmentCount)):Emin;
 		// rationale, we don't have NEE and BRDF importance sampling samples with throughput <= 1.0
 		// However we have RIS, and that can complicate this assumption a bit
 		if (!baseIsKnown)
-			cascadeLuminanceBase = core::max(std::pow(maxEmitterRadianceLuma/cascadeLuminanceStart,1.f/cascadeSegmentCount),1.0625f);
+			cascadeLuminanceBase = hlsl::max(std::pow(maxEmitterRadianceLuma/cascadeLuminanceStart,1.f/cascadeSegmentCount),1.0625f);
 		std::cout << "Re-Weighting Monte Carlo = ENABLED [cascadeCount: "<<cascadeCount<<", start: "<<cascadeLuminanceStart<<", base: "<<cascadeLuminanceBase<<"]" << std::endl;
 	}
 
@@ -1282,7 +1288,7 @@ void Renderer::initScreenSizedResources(
 		// see how much we can bump the sample count per raster pass
 		{
 			uint32_t sampleMultiplier = 0u;
-			const auto maxSSBOSize = core::min(m_driver->getMaxSSBOSize(),256u<<20);
+			const auto maxSSBOSize = hlsl::min<size_t>(m_driver->getMaxSSBOSize(), 256u << 20);
 			while (sampleMultiplier<0x10000u && raygenBufferSize<=maxSSBOSize && intersectionBufferSize<=maxSSBOSize)
 				setRayBufferSizes(++sampleMultiplier);
 			if (sampleMultiplier==1u)
@@ -1748,16 +1754,16 @@ bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, c
 
 	// check if camera moved
 	{
-		auto properEquals = [](const core::matrix4x3& lhs, const core::matrix4x3& rhs) -> bool
+		auto properEquals = [](const hlsl::float32_t3x4& lhs, const hlsl::float32_t3x4& rhs) -> bool
 		{
 			const float rotationTolerance = 1.01f;
 			const float positionTolerance = 1.005f;
 			for (auto r=0; r<3u; r++)
 			for (auto c=0; c<4u; c++)
 			{
-				const float ratio = core::abs((&rhs.getColumn(c).X)[r]/(&lhs.getColumn(c).X)[r]);
+				const float ratio = hlsl::abs(rhs[r][c] / lhs[r][c]);
 				// TODO: do by ULP
-				if (core::isnan(ratio) || core::isinf(ratio))
+				if (hlsl::isnan(ratio) || hlsl::isinf(ratio))
 					continue;
 				const float tolerance = c!=3u ? rotationTolerance:positionTolerance;
 				if (ratio>tolerance || ratio*tolerance<1.f)
@@ -1819,51 +1825,51 @@ bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, c
 	// raster jittered frame
 	{
 		const auto projMat = camera->getProjectionMatrix();
-		const bool isOrtho = (projMat.rows[3]==core::vectorSIMDf(0.f,0.f,0.f,1.f)).all();
+		const bool isOrtho = hlsl::all(projMat[3] == hlsl::float32_t4(0.f, 0.f, 0.f, 1.f));
 		// jitter with AA AntiAliasingSequence
 		const auto modifiedProj = [&](uint32_t frameID)
 		{
 			const float stddev = 0.5f;
 			const float* sample = AntiAliasingSequence[frameID%AntiAliasingSequenceLength];
-			const float phi = core::PI<float>()*(2.f*sample[1]-1.f);
+			const float phi = hlsl::numbers::pi<float>*(2.f*sample[1]-1.f);
 			const float sinPhi = sinf(phi);
 			const float cosPhi = cosf(phi);
 			const float truncated = sample[0]*0.99999f+0.00001f;
 			const float r = sqrtf(-2.f*logf(truncated))*stddev;
-			core::matrix4SIMD jitterMatrix;
-			jitterMatrix.rows[0][3] = cosPhi*r*m_rcpPixelSize.x;
-			jitterMatrix.rows[1][3] = sinPhi*r*m_rcpPixelSize.y;
-			return core::concatenateBFollowedByA(jitterMatrix,projMat);
+			hlsl::float32_t4x4 jitterMatrix(1.f);
+			jitterMatrix[0][3] = cosPhi*r*m_rcpPixelSize.x;
+			jitterMatrix[1][3] = sinPhi*r*m_rcpPixelSize.y;
+			return hlsl::mul(jitterMatrix, projMat);
 		}(m_framesDispatched);
 		m_raytraceCommonData.rcpFramesDispatched = 1.f/float(m_framesDispatched);
-		m_raytraceCommonData.textureFootprintFactor = core::inversesqrt(core::min<float>(m_framesDispatched ? m_framesDispatched:1u,Renderer::AntiAliasingSequenceLength));
+		m_raytraceCommonData.textureFootprintFactor = hlsl::rsqrt(hlsl::min<float>(m_framesDispatched ? m_framesDispatched:1u,Renderer::AntiAliasingSequenceLength));
 		
 		// work out the inverse of the Rotation component of the View applied before Projection
-		core::matrix4SIMD viewDirReconFactorsT;
+		hlsl::float32_t4x4 viewDirReconFactorsT = hlsl::float32_t4x4(1.f);
 		{
-			core::matrix4SIMD viewRotProjInvT;
-			{
-				core::matrix4SIMD viewRotProj(m_prevView);
-				viewRotProj.setTranslation(core::vectorSIMDf(0.f));
-				if (!core::concatenateBFollowedByA(modifiedProj,viewRotProj).getInverseTransform<core::matrix4SIMD::E_MATRIX_INVERSE_PRECISION::EMIP_64BBIT>(viewRotProjInvT))
-					std::cout << "Couldn't calculate viewProjection matrix's inverse. something is wrong." << std::endl;
-				viewRotProjInvT = core::transpose(viewRotProjInvT);
-			}
+			auto viewRotation = m_prevView;
+			hlsl::math::linalg::setTranslation(viewRotation, hlsl::float32_t3(0.f));
+			const hlsl::float64_t4x4 viewRotProj(hlsl::math::linalg::promoted_mul(modifiedProj, viewRotation));
+			hlsl::float32_t4x4 viewRotProjInvT(1.f);
+			if (hlsl::determinant(viewRotProj) == 0.0)
+				std::cout << "Couldn't calculate viewProjection matrix's inverse. something is wrong." << std::endl;
+			else
+				viewRotProjInvT = hlsl::float32_t4x4(hlsl::transpose(hlsl::inverse(viewRotProj)));
 			if (isOrtho) // normalizedV = -viewRotProjInv
 			{
-				viewDirReconFactorsT.rows[0].set(0,0,0,0);
-				viewDirReconFactorsT.rows[1].set(0,0,0,0);
-				viewDirReconFactorsT.rows[2] = -viewRotProjInvT.rows[2];
+				viewDirReconFactorsT[0] = hlsl::float32_t4(0.f);
+				viewDirReconFactorsT[1] = hlsl::float32_t4(0.f);
+				viewDirReconFactorsT[2] = -viewRotProjInvT[2];
 			}
 			else
 			{
 				// note that we don't care about W coordinate & last row, W-divide, etc. because later normalization murders any scale on the vector
 				// normalizedV = normalize(-viewRotProjInv*vec3(NDC*vec2(0.5,-0.5)+vec2(-0.5,0.5),1))
-				viewDirReconFactorsT.rows[0] = viewRotProjInvT.rows[0]*(-2.f);
-				viewDirReconFactorsT.rows[1] = viewRotProjInvT.rows[1]*(+2.f);
-				viewDirReconFactorsT.rows[2] = viewRotProjInvT.rows[0]-viewRotProjInvT.rows[1]-viewRotProjInvT.rows[2]-viewRotProjInvT.rows[3];
+				viewDirReconFactorsT[0] = viewRotProjInvT[0]*(-2.f);
+				viewDirReconFactorsT[1] = viewRotProjInvT[1]*(+2.f);
+				viewDirReconFactorsT[2] = viewRotProjInvT[0]-viewRotProjInvT[1]-viewRotProjInvT[2]-viewRotProjInvT[3];
 			}
-			}
+		}
 		
 		// cull batches
 		m_driver->bindComputePipeline(m_cullPipeline.get());
@@ -1873,8 +1879,8 @@ bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, c
 			IGPUDescriptorSet* descriptorSets[] = { m_globalBackendDataDS.get(),m_cullDS.get() };
 			m_driver->bindDescriptorSets(EPBP_COMPUTE,_cullPipelineLayout,0u,2u,descriptorSets,nullptr);
 			
-			m_cullPushConstants.viewProjMatrix = core::concatenateBFollowedByA(modifiedProj,m_prevView);
-			m_cullPushConstants.viewProjDeterminant = core::determinant(m_cullPushConstants.viewProjMatrix);
+			m_cullPushConstants.viewProjMatrix = hlsl::math::linalg::promoted_mul(modifiedProj,m_prevView);
+			m_cullPushConstants.viewProjDeterminant = hlsl::determinant(m_cullPushConstants.viewProjMatrix);
 			m_driver->pushConstants(_cullPipelineLayout,ISpecializedShader::ESS_COMPUTE,0u,sizeof(CullShaderData_t),&m_cullPushConstants);
 		}
 		// TODO: Occlusion Culling against HiZ Buffer
@@ -1906,8 +1912,9 @@ bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, c
 		m_cullPushConstants.currentCommandBufferIx ^= 0x01u;
 
 		// prepare camera data for raytracing
-		viewDirReconFactorsT.rows[3] = core::vectorSIMDf().set(camera->getAbsolutePosition());
-		m_raytraceCommonData.viewDirReconFactors = core::transpose(viewDirReconFactorsT).extractSub3x4();
+		const auto& eye = camera->getAbsolutePosition();
+		viewDirReconFactorsT[3] = hlsl::float32_t4(eye.X, eye.Y, eye.Z, 0.f);
+		m_raytraceCommonData.viewDirReconFactors = hlsl::float32_t3x4(hlsl::transpose(viewDirReconFactorsT));
 	}
 	// raygen
 	{

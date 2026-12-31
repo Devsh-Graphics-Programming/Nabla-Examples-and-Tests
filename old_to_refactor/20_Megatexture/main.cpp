@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <nbl/video/utilities/IGPUVirtualTexture.h>
 #include <nabla.h>
+#include "nbl/builtin/hlsl/math/linalg/transform.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "CCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -154,7 +157,7 @@ STextureData getTextureData(core::vector<commit_t>& _out_commits, const asset::I
 
     asset::IImage::SSubresourceRange subres;
     subres.baseMipLevel = 0u;
-    subres.levelCount = core::findLSB(core::roundDownToPoT<uint32_t>(std::max(extent.width, extent.height))) + 1;
+    subres.levelCount = hlsl::findLSB(hlsl::roundDownToPoT<uint32_t>(std::max(extent.width, extent.height))) + 1;
     subres.baseArrayLayer = 0u;
     subres.layerCount = 1u;
 
@@ -171,13 +174,13 @@ constexpr uint32_t TEX_OF_INTEREST_CNT = 6u;
 struct SPushConstants
 {
     //Ka
-    core::vector3df_SIMD ambient;
+    hlsl::float32_t4 ambient = hlsl::float32_t4(0.f);
     //Kd
-    core::vector3df_SIMD diffuse;
+    hlsl::float32_t4 diffuse = hlsl::float32_t4(0.f);
     //Ks
-    core::vector3df_SIMD specular;
+    hlsl::float32_t4 specular = hlsl::float32_t4(0.f);
     //Ke
-    core::vector3df_SIMD emissive;
+    hlsl::float32_t4 emissive = hlsl::float32_t4(0.f);
     uint64_t map_data[TEX_OF_INTEREST_CNT];
     //Ns, specular exponent in phong model
     float shininess = 32.f;
@@ -302,8 +305,8 @@ public:
     
     core::smart_refctd_ptr<nbl::video::IGPUCommandBuffer> commandBuffers[1];
     
-    core::matrix3x4SIMD viewMatrix;
-    core::matrix4SIMD viewProjectionMatrix;
+    hlsl::float32_t3x4 viewMatrix = hlsl::float32_t3x4(1.f);
+    hlsl::float32_t4x4 viewProjectionMatrix = hlsl::float32_t4x4(1.f);
     
     std::map<RENDERPASS_INDEPENDENT_PIPELINE_ADRESS, core::smart_refctd_ptr<video::IGPUGraphicsPipeline>> gpuPipelines;
     const asset::CMTLMetadata::CRenderpassIndependentPipeline* pipelineMetadata;
@@ -719,10 +722,10 @@ APP_CONSTRUCTOR(MegaTextureApp)
             }
         }
 
-        core::vectorSIMDf cameraPosition(-1, 2, -10);
-        core::matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(90), float(WIN_W) / WIN_H, 0.01, 100);
-        viewMatrix = matrix3x4SIMD::buildCameraLookAtMatrixLH(cameraPosition, core::vectorSIMDf(0, 0, 0), core::vectorSIMDf(0, 1, 0));
-        viewProjectionMatrix = matrix4SIMD::concatenateBFollowedByA(projectionMatrix, matrix4SIMD(viewMatrix));
+        hlsl::float32_t3 cameraPosition(-1, 2, -10);
+        hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(1.f /* core::radians(90) truncated to 1 */, float(WIN_W) / WIN_H, 0.01f, 100.f);
+        viewMatrix = hlsl::math::linalg::lhLookAt(cameraPosition, hlsl::float32_t3(0, 0, 0), hlsl::float32_t3(0, 1, 0));
+        viewProjectionMatrix = hlsl::math::linalg::promoted_mul(projectionMatrix, viewMatrix);
     }
 
     void workLoopBody() override
@@ -758,10 +761,9 @@ APP_CONSTRUCTOR(MegaTextureApp)
 
         commandBuffer->beginRenderPass(&beginInfo, nbl::asset::ESC_INLINE);
 
-        core::matrix3x4SIMD modelMatrix;
-        modelMatrix.setTranslation(nbl::core::vectorSIMDf(0, 0, 0, 0));
+        hlsl::float32_t3x4 modelMatrix(1.f);
 
-        core::matrix4SIMD mvp = core::concatenateBFollowedByA(viewProjectionMatrix, modelMatrix);
+        hlsl::float32_t4x4 mvp = hlsl::math::linalg::promoted_mul(viewProjectionMatrix, modelMatrix);
 
         core::vector<uint8_t> uboData(gpuubo->getSize());
         for (const auto& shdrIn : pipelineMetadata->m_inputSemantics)
@@ -772,17 +774,17 @@ APP_CONSTRUCTOR(MegaTextureApp)
                 {
                 case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_PROJ:
                 {
-                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, mvp.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &mvp[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                 } break;
 
                 case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW:
                 {
-                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                 } break;
 
                 case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_INVERSE_TRANSPOSE:
                 {
-                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                    memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                 } break;
                 }
             }

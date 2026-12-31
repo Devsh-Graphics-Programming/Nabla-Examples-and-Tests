@@ -60,7 +60,7 @@ public:
 		sample_functor_t(const MyKernel* _this, PreFilter& _preFilter, PostFilter& _postFilter) :
 			_this(_this), preFilter(_preFilter), postFilter(_postFilter) {}
 
-		inline void operator()(value_type* windowSample, core::vectorSIMDf& relativePos, const core::vectorSIMDi32& globalTexelCoord, const IImageFilterKernel::UserData* userData)
+		inline void operator()(value_type* windowSample, hlsl::float32_t4& relativePos, const hlsl::int32_t4& globalTexelCoord, const IImageFilterKernel::UserData* userData)
 		{
 			preFilter(windowSample, relativePos, globalTexelCoord, userData);
 			auto* scale = IImageFilterKernel::ScaleFactorUserData::cast(userData);
@@ -109,7 +109,7 @@ public:
 		sample_functor_t(const SeparateOutXAxisKernel<Kernel>* _this, PreFilter& _preFilter, PostFilter& _postFilter) :
 			_this(_this), preFilter(_preFilter), postFilter(_postFilter) {}
 
-		inline void operator()(value_type* windowSample, core::vectorSIMDf& relativePos, const core::vectorSIMDi32& globalTexelCoord, const IImageFilterKernel::UserData* userData)
+		inline void operator()(value_type* windowSample, hlsl::float32_t4& relativePos, const hlsl::int32_t4& globalTexelCoord, const IImageFilterKernel::UserData* userData)
 		{
 			preFilter(windowSample, relativePos, globalTexelCoord, userData);
 			auto* scale = IImageFilterKernel::ScaleFactorUserData::cast(userData);
@@ -143,7 +143,7 @@ static core::smart_refctd_ptr<asset::ICPUImage> createDerivMapFromHeightMap(asse
 
 #define DERIV_MAP_FLOAT32
 	auto getRGformat = [](asset::E_FORMAT f) -> asset::E_FORMAT {
-		const uint32_t bytesPerChannel = (getBytesPerPixel(f) * core::rational(1, getFormatChannelCount(f))).getIntegerApprox();
+		const uint32_t bytesPerChannel = (getBytesPerPixel(f) * hlsl::rational(1, getFormatChannelCount(f))).getIntegerApprox();
 		switch (bytesPerChannel)
 		{
 		case 1u:

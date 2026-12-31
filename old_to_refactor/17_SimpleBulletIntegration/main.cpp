@@ -4,6 +4,8 @@
 
 #define _NBL_STATIC_LIB_
 #include <nabla.h>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 
 #include "../common/CommonAPI.h"
 #include "CCamera.hpp"
@@ -25,7 +27,7 @@ class CInstancedMotionState : public ext::Bullet3::IMotionStateBase
 		btTransform m_correctionMatrix;
 
 		inline CInstancedMotionState() {}
-		inline CInstancedMotionState(const void* instancePool, uint32_t objectID, uint32_t instanceID, core::matrix3x4SIMD const& start_mat, core::matrix3x4SIMD const& correction_mat)
+		inline CInstancedMotionState(const void* instancePool, uint32_t objectID, uint32_t instanceID, hlsl::float32_t3x4 const& start_mat, hlsl::float32_t3x4 const& correction_mat)
 			: ext::Bullet3::IMotionStateBase(ext::Bullet3::convertMatrixSIMD(start_mat)), m_correctionMatrix(ext::Bullet3::convertMatrixSIMD(correction_mat)), m_instancePool(instancePool), m_objectID(objectID), m_instanceID(instanceID)
 		{
 			m_cachedMat = m_startWorldTrans * m_correctionMatrix.inverse();
@@ -54,14 +56,14 @@ class CInstancedMotionState : public ext::Bullet3::IMotionStateBase
 		inline auto getInstanceID() const {return m_instanceID;}
 
 		static core::vector<uint32_t> s_updateAddresses;
-		static core::vector<core::matrix3x4SIMD> s_updateData;
+		static core::vector<hlsl::float32_t3x4> s_updateData;
 	protected:
 		btTransform m_cachedMat;
 		uint32_t m_objectID,m_instanceID;
 		const void* m_instancePool;
 };
 core::vector<uint32_t> CInstancedMotionState::s_updateAddresses;
-core::vector<core::matrix3x4SIMD> CInstancedMotionState::s_updateData;
+core::vector<hlsl::float32_t3x4> CInstancedMotionState::s_updateData;
 
 class BulletSampleApp : public ApplicationBase
 {
@@ -74,7 +76,7 @@ class BulletSampleApp : public ApplicationBase
 
 public:
 	using instance_redirect_property_pool_t = video::CPropertyPool<core::allocator, uint32_t>;
-	using object_property_pool_t = video::CPropertyPool<core::allocator, core::vectorSIMDf, core::matrix3x4SIMD>;
+	using object_property_pool_t = video::CPropertyPool<core::allocator, hlsl::float32_t4, hlsl::float32_t3x4>;
 
 	static constexpr uint64_t MAX_TIMEOUT = 99999999999999ull;
 	static constexpr uint32_t TransformPropertyID = 1u;
@@ -236,8 +238,8 @@ public:
 
 	void onAppInitialized_impl() override
 	{
-		constexpr auto a = sizeof(const nbl::core::vectorSIMDf&);
-		constexpr auto b = alignof(const nbl::core::vectorSIMDf&);
+		constexpr auto a = sizeof(const nbl::hlsl::float32_t4&);
+		constexpr auto b = alignof(const nbl::hlsl::float32_t4&);
 
 		CommonAPI::InitOutput initOutput;
 		initOutput.system = core::smart_refctd_ptr(system);
@@ -282,8 +284,8 @@ public:
 
 		// BasePlate
 		{
-			core::matrix3x4SIMD baseplateMat;
-			baseplateMat.setTranslation(core::vectorSIMDf(0.0, -1.0, 0.0));
+			hlsl::float32_t3x4 baseplateMat(1.f);
+			hlsl::math::linalg::setTranslation(baseplateMat, hlsl::float32_t3(0.0, -1.0, 0.0));
 
 			m_basePlateRigidBodyData.mass = 0.0f;
 			m_basePlateRigidBodyData.shape = m_world->createbtObject<btBoxShape>(btVector3(64, 1, 64));
@@ -324,10 +326,10 @@ public:
 		createPropertyPoolWithMemory(m_spheres, 20u, true);
 		createPropertyPoolWithMemory(m_cones, 10u, true);
 		// global object data pool
-		const uint32_t MaxSingleType = core::max(core::max(m_cubes->getCapacity(), m_cylinders->getCapacity()), core::max(m_spheres->getCapacity(), m_cones->getCapacity()));
+		const uint32_t MaxSingleType = hlsl::max(hlsl::max(m_cubes->getCapacity(), m_cylinders->getCapacity()), hlsl::max(m_spheres->getCapacity(), m_cones->getCapacity()));
 		const uint32_t MaxNumObjects = m_cubes->getCapacity() + m_cylinders->getCapacity() + m_spheres->getCapacity() + m_cones->getCapacity();
 		constexpr auto TransformPropertyID = 1u;
-		using object_property_pool_t = video::CPropertyPool<core::allocator, core::vectorSIMDf, core::matrix3x4SIMD>;
+		using object_property_pool_t = video::CPropertyPool<core::allocator, hlsl::float32_t4, hlsl::float32_t3x4>;
 		createPropertyPoolWithMemory(m_objectPool, MaxNumObjects);
 
 		// Physics
@@ -378,8 +380,8 @@ public:
 		uint32_t totalSpawned = 0u;
 		core::vector<uint32_t> scratchObjectIDs;
 		core::vector<uint32_t> scratchInstanceRedirects;
-		core::vector<core::vectorSIMDf> initialColor;
-		core::vector<core::matrix3x4SIMD> instanceTransforms;
+		core::vector<hlsl::float32_t4> initialColor;
+		core::vector<hlsl::float32_t3x4> instanceTransforms;
 		{
 			video::IGPUBuffer::SCreationParams scratchParams = {};
 			scratchParams.canUpdateSubRange = true;
@@ -394,7 +396,7 @@ public:
 			video::IGPUQueue* queue,
 			ext::Bullet3::CPhysicsWorld::RigidBodyData rigidBodyData,
 			instance_redirect_property_pool_t* pool, const uint32_t count,
-			const core::matrix3x4SIMD& correction_mat = core::matrix3x4SIMD()
+			const hlsl::float32_t3x4& correction_mat = hlsl::float32_t3x4(1.f)
 			) -> void
 		{
 			// prepare all the temporary array sizes
@@ -411,8 +413,10 @@ public:
 			// fill with data
 			for (auto i = 0u; i < count; i++)
 			{
-				initialColor[i] = core::vectorSIMDf(float(totalSpawned % MaxNumObjects) / float(MaxNumObjects), 0.5f, 1.f);
-				rigidBodyData.trans = instanceTransforms[i] = core::matrix3x4SIMD().setTranslation(core::vectorSIMDf(float(totalSpawned % 3) - 1.0f, totalSpawned * 1.5f, 0.f));
+				initialColor[i] = hlsl::float32_t4(float(totalSpawned % MaxNumObjects) / float(MaxNumObjects), 0.5f, 1.f, 0.f);
+				instanceTransforms[i] = hlsl::float32_t3x4(1.f);
+				hlsl::math::linalg::setTranslation(instanceTransforms[i], hlsl::float32_t3(float(totalSpawned % 3) - 1.f, totalSpawned * 1.5f, 0.f));
+				rigidBodyData.trans = instanceTransforms[i];
 				totalSpawned++;
 				// TODO: seems like `rigidBodyData.trans` is redundant to some matrices in the MotionStateBase
 				const auto objectID = scratchObjectIDs[i];
@@ -459,7 +463,9 @@ public:
 		};
 		auto addCylinders = [&](video::IGPUCommandBuffer* cmdbuf, video::IGPUFence* fence, video::IGPUQueue* queue, const uint32_t count)
 		{
-			addShapes(cmdbuf, fence, queue, m_cylinderRigidBodyData, m_cylinders.get(), count, core::matrix3x4SIMD().setRotation(core::quaternion(core::PI<float>() / 2.f, 0.f, 0.f)));
+			const auto rotation = hlsl::math::quaternion<float>::createFromAxisAngle(hlsl::float32_t3(1, 0, 0), hlsl::numbers::pi<float> / 2.f);
+			const auto correction = hlsl::math::linalg::promote_affine<3, 4>(hlsl::_static_cast<hlsl::float32_t3x3>(rotation));
+			addShapes(cmdbuf, fence, queue, m_cylinderRigidBodyData, m_cylinders.get(), count, correction);
 			m_cylinders->getPropertyMemoryBlock(0u).buffer->setObjectDebugName("Cylinder InstanceID to ObjectID");
 		};
 		auto addSpheres = [&](video::IGPUCommandBuffer* cmdbuf, video::IGPUFence* fence, video::IGPUQueue* queue, const uint32_t count)
@@ -469,7 +475,9 @@ public:
 		};
 		auto addCones = [&](video::IGPUCommandBuffer* cmdbuf, video::IGPUFence* fence, video::IGPUQueue* queue, const uint32_t count)
 		{
-			addShapes(cmdbuf, fence, queue, m_coneRigidBodyData, m_cones.get(), count, core::matrix3x4SIMD().setTranslation(core::vector3df_SIMD(0.f, -0.5f, 0.f)));
+			hlsl::float32_t3x4 correction(1.f);
+			hlsl::math::linalg::setTranslation(correction, hlsl::float32_t3(0.f, -0.5f, 0.f));
+			addShapes(cmdbuf, fence, queue, m_coneRigidBodyData, m_cones.get(), count, correction);
 			m_cones->getPropertyMemoryBlock(0u).buffer->setObjectDebugName("Cone InstanceID to ObjectID");
 		};
 		// a bit of reuse
@@ -518,7 +526,7 @@ public:
 				}
 				auto dsLayout = core::make_smart_refctd_ptr<asset::ICPUDescriptorSetLayout>(bindings, bindings + GLOBAL_DS_COUNT);
 
-				asset::SPushConstantRange range[1] = { asset::IShader::ESS_VERTEX,0u,sizeof(core::matrix4SIMD) };
+				asset::SPushConstantRange range[1] = { asset::IShader::ESS_VERTEX,0u,sizeof(hlsl::float32_t4x4) };
 				cpuLayout = core::make_smart_refctd_ptr<asset::ICPUPipelineLayout>(range, range + 1u, std::move(dsLayout));
 			}
 			cpu2gpuParams.beginCommandBuffers();
@@ -552,7 +560,7 @@ public:
 
 		// Geom Create
 		auto geometryCreator = assetManager->getGeometryCreator();
-		auto cubeGeom = geometryCreator->createCubeMesh(core::vector3df(1.0f, 1.0f, 1.0f));
+		auto cubeGeom = geometryCreator->createCubeMesh(hlsl::float32_t3(1.f));
 		auto cylinderGeom = geometryCreator->createCylinderMesh(0.5f, 0.5f, 20);
 		auto sphereGeom = geometryCreator->createSphereMesh(0.5f);
 		auto coneGeom = geometryCreator->createConeMesh(0.5f, 1.0f, 32);
@@ -698,9 +706,9 @@ public:
 		double dt = 0;
 
 		// Camera 
-		core::vectorSIMDf cameraPosition(0, 5, -10);
-		core::matrix4SIMD proj = core::matrix4SIMD::buildProjectionMatrixPerspectiveFovRH(core::radians(60.0f), float(WIN_W) / WIN_H, 0.01f, 500.0f);
-		m_cam = std::make_unique<Camera>(cameraPosition, core::vectorSIMDf(0, 0, 0), proj);
+		hlsl::float32_t3 cameraPosition(0, 5, -10);
+		hlsl::float32_t4x4 proj = hlsl::math::thin_lens::rhPerspectiveFovMatrix(hlsl::radians(60.0f), float(WIN_W) / WIN_H, 0.01f, 500.0f);
+		m_cam = std::make_unique<Camera>(cameraPosition, hlsl::float32_t3(0.f), proj);
 
 		for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; i++)
 			logicalDevice->createCommandBuffers(graphicsCommandPool[i].get(), video::IGPUCommandBuffer::EL_PRIMARY, 1, commandBuffers+i);	}
@@ -918,7 +926,7 @@ public:
 				auto& gpuObject = m_gpuObjects[i];
 
 				cb->bindGraphicsPipeline(gpuObject.graphicsPipeline.get());
-				cb->pushConstants(gpuObject.graphicsPipeline->getRenderpassIndependentPipeline()->getLayout(), asset::IShader::ESS_VERTEX, 0u, sizeof(core::matrix4SIMD), viewProj.pointer());
+				cb->pushConstants(gpuObject.graphicsPipeline->getRenderpassIndependentPipeline()->getLayout(), asset::IShader::ESS_VERTEX, 0u, sizeof(hlsl::float32_t4x4), &viewProj[0][0]);
 				gpuObject.gpuMesh->setInstanceCount(gpuObject.pool->getAllocated());
 				cb->drawMeshBuffer(gpuObject.gpuMesh.get());
 			}

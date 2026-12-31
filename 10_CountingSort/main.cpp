@@ -227,7 +227,7 @@ class CountingSortApp final : public application_templates::MonoDeviceApplicatio
 			smart_refctd_ptr<ISemaphore> progress = m_device->createSemaphore(started_value);
 
 			cmdBuf->begin(IGPUCommandBuffer::USAGE::ONE_TIME_SUBMIT_BIT);
-			cmdBuf->beginDebugMarker("Prefix Sum Dispatch", core::vectorSIMDf(0, 1, 0, 1));
+			cmdBuf->beginDebugMarker("Prefix Sum Dispatch", hlsl::float32_t4(0.f, 1.f, 0.f, 1.f));
 			cmdBuf->bindComputePipeline(prefixSumPipeline.get());
 			cmdBuf->pushConstants(layout.get(), IShader::E_SHADER_STAGE::ESS_COMPUTE, 0u, sizeof(pc), &pc);
 			cmdBuf->dispatch(ceil((float)element_count / (elements_per_thread * WorkgroupSize)), 1, 1);
@@ -269,7 +269,7 @@ class CountingSortApp final : public application_templates::MonoDeviceApplicatio
 			smart_refctd_ptr<ISemaphore> progress2 = m_device->createSemaphore(started_value);
 
 			cmdBuf->begin(IGPUCommandBuffer::USAGE::ONE_TIME_SUBMIT_BIT);
-			cmdBuf->beginDebugMarker("Scatter Dispatch", core::vectorSIMDf(0, 1, 0, 1));
+			cmdBuf->beginDebugMarker("Scatter Dispatch", hlsl::float32_t4(0.f, 1.f, 0.f, 1.f));
 			cmdBuf->bindComputePipeline(scatterPipeline.get());
 			cmdBuf->pushConstants(layout.get(), IShader::E_SHADER_STAGE::ESS_COMPUTE, 0u, sizeof(pc), &pc);
 			cmdBuf->dispatch(ceil((float)element_count / (elements_per_thread * WorkgroupSize)), 1, 1);

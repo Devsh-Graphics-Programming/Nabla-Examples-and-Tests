@@ -33,7 +33,7 @@ smart_refctd_ptr<CSession> CScene::createSession(const CSession::SCreationParams
 	const uint16_t2 renderSize(constants.width,constants.height);
 	assert(all(params.cropOffsets<renderSize));
 	assert(all(params.cropOffsets+params.cropResolution<=renderSize));
-	assert(params.type!=CSession::sensor_type_e::Env || params.cropResolution==renderSize);
+	assert(params.type!=CSession::sensor_type_e::Env || hlsl::all(params.cropResolution==renderSize));
 
 	// fill uniforms
 	{
@@ -56,7 +56,7 @@ smart_refctd_ptr<CSession> CScene::createSession(const CSession::SCreationParams
 		.ndcToRay = float32_t2x3(mutDefaults.raygen),
 		.nearClip = mutDefaults.nearClip,
 		.tMax = mutDefaults.farClip,
-		.minSPP = core::min(dynDefaults.samplesNeeded,16), // for later enhancement
+		.minSPP = hlsl::min(dynDefaults.samplesNeeded,16u), // for later enhancement
 		.maxSPP = dynDefaults.samplesNeeded,
 		.orthoCam = mutDefaults.raygen.getType()==decltype(mutDefaults.raygen)::Type::Ortho
 	};

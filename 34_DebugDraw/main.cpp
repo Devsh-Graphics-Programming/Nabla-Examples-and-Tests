@@ -21,7 +21,7 @@ public:
 		if (!m_surface)
 		{
 			{
-				auto windowCallback = core::make_smart_refctd_ptr<examples::CEventCallback>(smart_refctd_ptr(m_inputSystem), smart_refctd_ptr(m_logger));
+				auto windowCallback = core::make_smart_refctd_ptr<nbl::examples::CEventCallback>(smart_refctd_ptr(m_inputSystem), smart_refctd_ptr(m_logger));
 				IWindow::SCreationParams params = {};
 				params.callback = core::make_smart_refctd_ptr<nbl::video::ISimpleManagedSurface::ICallback>();
 				params.width = WIN_W;
@@ -55,9 +55,9 @@ public:
 
 	    {
 			constexpr float fov = 60.f, zNear = 0.1f, zFar = 10000.f, moveSpeed = 1.f, rotateSpeed = 1.f;
-	        core::vectorSIMDf cameraPosition(14, 8, 12);
-		    core::vectorSIMDf cameraTarget(0, 0, 0);
-		    cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(core::radians(fov), float(WIN_W) / WIN_H, zNear, zFar);
+	        hlsl::float32_t3 cameraPosition(14, 8, 12);
+		    hlsl::float32_t3 cameraTarget(0, 0, 0);
+		    cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(hlsl::radians(fov), float(WIN_W) / WIN_H, zNear, zFar);
 			const auto cameraEye = hlsl::float64_t3(cameraPosition.x, cameraPosition.y, cameraPosition.z);
 			camera = core::make_smart_refctd_ptr<ext::cameras::CFPSCamera>(cameraEye, hlsl::math::quaternion<hlsl::float64_t>::identity(), ext::cameras::SWorldFrame::yUpRightHanded());
 			if (!camera->setLookAt(cameraEye, hlsl::float64_t3(cameraTarget.x, cameraTarget.y, cameraTarget.z), hlsl::float64_t3(0.0, 1.0, 0.0)))
@@ -157,7 +157,7 @@ public:
 	inline void workLoopBody() override
 	{
 		// framesInFlight: ensuring safe execution of command buffers and acquires, `framesInFlight` only affect semaphore waits, don't use this to index your resources because it can change with swapchain recreation.
-		const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+		const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 		// We block for semaphores for 2 reasons here:
 			// A) Resource: Can't use resource like a command buffer BEFORE previous use is finished! [MaxFramesInFlight]
 			// B) Acquire: Can't have more acquires in flight than a certain threshold returned by swapchain or your surface helper class. [MaxAcquiresInFlight]

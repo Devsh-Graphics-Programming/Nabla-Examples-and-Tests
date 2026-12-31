@@ -3,6 +3,7 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #include "CommandLineHandler.hpp"
+#include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 
 #include <algorithm>
 
@@ -323,7 +324,7 @@ std::optional<std::string> CommandLineHandler::getNormalFileName(uint64_t id)
 	return rawVariables[id][DTEA_NORMAL_FILE].value()[0];
 }
 
-nbl::core::matrix3x4SIMD CommandLineHandler::getCameraTransform(uint64_t id)
+nbl::hlsl::float32_t3x4 CommandLineHandler::getCameraTransform(uint64_t id)
 {
 	static const IAssetLoader::SAssetLoadParams mitsubaLoaderParams = { 0, nullptr, IAssetLoader::ECF_CACHE_EVERYTHING, nullptr, IAssetLoader::ELPF_LOAD_METADATA_ONLY };
 
@@ -352,22 +353,22 @@ nbl::core::matrix3x4SIMD CommandLineHandler::getCameraTransform(uint64_t id)
 			exit(-2);
 		}
 
-		auto transformReference = mitsubaMetadata->m_global.m_sensors[0].transform.matrix.extractSub3x4();
-		transformReference.setTranslation(core::vectorSIMDf(0, 0, 0, 0));
+		hlsl::float32_t3x4 transformReference(mitsubaMetadata->m_global.m_sensors[0].transform.matrix);
+		hlsl::math::linalg::setTranslation(transformReference, hlsl::float32_t3(0.f));
 
 		return transformReference;
 	};
 
 	auto getMatrixFromSerializedValues = [&]()
 	{
-		nbl::core::matrix3x4SIMD cameraTransform;
+		hlsl::float32_t3x4 cameraTransform(1.f);
 		const auto send = rawVariables[id][DTEA_CAMERA_TRANSFORM].value().end();
 		auto sit = rawVariables[id][DTEA_CAMERA_TRANSFORM].value().begin();
 		for (auto i = 0; i < 3u && sit != send; i++)
 			for (auto j = 0; j < 3u && sit != send; j++)
-				cameraTransform(i, j) = std::stof(*(sit++));
+				cameraTransform[i][j] = std::stof(*(sit++));
 
-		cameraTransform.rows[1] *= vectorSIMDf(-1.f, -1.f, -1.f, 1.f);
+		cameraTransform[1] *= hlsl::float32_t4(-1.f, -1.f, -1.f, 1.f);
 
 		return cameraTransform;
 	};

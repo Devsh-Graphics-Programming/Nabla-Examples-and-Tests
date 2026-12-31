@@ -16,6 +16,8 @@
 #include "nbl/builtin/hlsl/utils/elementwise.hlsl"
 
 #include <iostream>
+#include <limits>
+#include <type_traits>
 #include <cstdio>
 #include <assert.h>
 
@@ -34,6 +36,51 @@ using namespace nbl::examples;
 void cpu_tests();
 void ieee754_tests();
 void approx_tests();
+
+template<typename Scalar, uint16_t N>
+bool checkVectorEquality()
+{
+    using V = hlsl::vector<Scalar, N>;
+    using Mask = hlsl::vector<bool, N>;
+    const V zero(Scalar(0));
+    V value = zero;
+    static_assert(std::is_same_v<decltype(zero == value), Mask>);
+    static_assert(std::is_same_v<decltype(zero != value), Mask>);
+
+    for (uint32_t bits = 0; bits < (1u << N); ++bits)
+    {
+        for (uint32_t i = 0; i < N; ++i)
+            value[i] = Scalar((bits >> i) & 1u);
+
+        const auto eq = zero == value;
+        const auto ne = zero != value;
+        const auto scalarEq = value == Scalar(0);
+        const auto scalarNe = Scalar(0) != value;
+        for (uint32_t i = 0; i < N; ++i)
+            if (eq[i] != (zero[i] == value[i]) || ne[i] != (zero[i] != value[i]) ||
+                scalarEq[i] != eq[i] || scalarNe[i] != ne[i])
+                return false;
+    }
+    return true;
+}
+
+template<typename... Scalars>
+bool checkVectorEqualities()
+{
+    const hlsl::float32_t2 mixed(0.f, std::numeric_limits<float>::quiet_NaN());
+    if ((mixed == mixed).y || !(mixed != mixed).y)
+        return false;
+
+    hlsl::float32_t3x4 a(1.f), b(1.f);
+    if (!(a == b) || a != b)
+        return false;
+    b[2][3] = 2.f;
+    if (a == b || !(a != b))
+        return false;
+
+    return ((checkVectorEquality<Scalars, 1>() && checkVectorEquality<Scalars, 2>() &&
+        checkVectorEquality<Scalars, 3>() && checkVectorEquality<Scalars, 4>()) && ...);
+}
 
 struct S
 {
@@ -70,6 +117,12 @@ public:
 
         // before the GPU testers, which end the app early when they fail
         cpu_tests();
+        if (!checkVectorEqualities<bool, int16_t, int32_t, int64_t, uint16_t, uint32_t, uint64_t,
+            hlsl::float16_t, hlsl::float32_t, hlsl::float64_t>())
+        {
+            std::cerr << "Vector equality comparison failed\n";
+            return false;
+        }
 
         bool pass = true;
         {

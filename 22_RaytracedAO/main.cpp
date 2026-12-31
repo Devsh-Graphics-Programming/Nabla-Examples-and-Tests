@@ -4,6 +4,7 @@
 
 #define _NBL_STATIC_LIB_
 #include <nabla.h>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include <chrono>
 #include <filesystem>
@@ -303,16 +304,15 @@ int main(int argc, char** argv)
 
 		void resetInteractiveCamera()
 		{
-			core::vectorSIMDf cameraTarget = staticCamera->getTarget();
-			core::vector3df cameraTargetVec3f(cameraTarget.x, cameraTarget.y, cameraTarget.z); // I have to do this because of inconsistencies in using vectorSIMDf and vector3df in code most places.
+			const auto& cameraTarget = staticCamera->getTarget();
 
 			interactiveCamera->setPosition(staticCamera->getPosition());
-			interactiveCamera->setTarget(cameraTargetVec3f);
+			interactiveCamera->setTarget(cameraTarget);
 			interactiveCamera->setUpVector(staticCamera->getUpVector());
 			interactiveCamera->setLeftHanded(staticCamera->getLeftHanded());
 			interactiveCamera->setProjectionMatrix(staticCamera->getProjectionMatrix());
 		
-			core::vectorSIMDf cameraPos; cameraPos.set(staticCamera->getPosition());
+			const auto& cameraPos = staticCamera->getPosition();
 			auto modifiedMayaAnim = getInteractiveCameraAnimator();
 			modifiedMayaAnim->setZoomAndRotationBasedOnTargetAndPosition(cameraPos, cameraTarget);
 		}
@@ -333,24 +333,24 @@ int main(int argc, char** argv)
 		if (mainSensorData.type == ext::MitsubaLoader::CElementSensor::Type::SPHERICAL)
 		{
 #ifdef 0 // camera setup cubemap
-			nbl::core::vectorSIMDf camViews[6] =
+			hlsl::float32_t3 camViews[6] =
 			{
-				nbl::core::vectorSIMDf(-1, 0, 0, 0), // -X
-				nbl::core::vectorSIMDf(+1, 0, 0, 0), // +X
-				nbl::core::vectorSIMDf(0, -1, 0, 0), // -Y
-				nbl::core::vectorSIMDf(0, +1, 0, 0), // +Y
-				nbl::core::vectorSIMDf(0, 0, -1, 0), // -Z
-				nbl::core::vectorSIMDf(0, 0, +1, 0), // +Z
+				hlsl::float32_t3(-1, 0, 0), // -X
+				hlsl::float32_t3(+1, 0, 0), // +X
+				hlsl::float32_t3(0, -1, 0), // -Y
+				hlsl::float32_t3(0, +1, 0), // +Y
+				hlsl::float32_t3(0, 0, -1), // -Z
+				hlsl::float32_t3(0, 0, +1), // +Z
 			};
 
-			const nbl::core::vectorSIMDf upVectors[6] =
+			const hlsl::float32_t3 upVectors[6] =
 			{
-				nbl::core::vectorSIMDf(0, +1, 0, 0), // +Y
-				nbl::core::vectorSIMDf(0, +1, 0, 0), // +Y
-				nbl::core::vectorSIMDf(0, 0, -1, 0), // -Z
-				nbl::core::vectorSIMDf(0, 0, +1, 0), // +Z
-				nbl::core::vectorSIMDf(0, +1, 0, 0), // +Y
-				nbl::core::vectorSIMDf(0, +1, 0, 0), // +Y
+				hlsl::float32_t3(0, +1, 0), // +Y
+				hlsl::float32_t3(0, +1, 0), // +Y
+				hlsl::float32_t3(0, 0, -1), // -Z
+				hlsl::float32_t3(0, 0, +1), // +Z
+				hlsl::float32_t3(0, +1, 0), // +Y
+				hlsl::float32_t3(0, +1, 0), // +Y
 			};
 
 			CubemapRender cubemapRender = {};
@@ -372,7 +372,7 @@ int main(int argc, char** argv)
 				};
 				cubemapFaceSensorData.outputFilePath += suffixes[i];
 
-				staticCamera->setTarget((mainCamPos + camViews[i]).getAsVector3df());
+				staticCamera->setTarget(mainCamPos + camViews[i]);
 				staticCamera->setUpVector(upVectors[i]);
 
 				const float w = float(cubemapFaceSensorData.width)/float(cubemapFaceSensorData.cropWidth);
@@ -381,9 +381,9 @@ int main(int argc, char** argv)
 				const auto fov = 45 degree nondiag;
 				const auto aspectRatio = 1.f;
 				if (mainSensorData.rightHandedCamera)
-					staticCamera->setProjectionMatrix(core::matrix4SIMD::buildProjectionMatrixPerspectiveFovRH(fov, aspectRatio, nearClip, farClip));
+					staticCamera->setProjectionMatrix(hlsl::math::thin_lens::rhPerspectiveFovMatrix(fov, aspectRatio, nearClip, farClip));
 				else
-					staticCamera->setProjectionMatrix(core::matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(fov, aspectRatio, nearClip, farClip));
+					staticCamera->setProjectionMatrix(hlsl::math::thin_lens::lhPerspectiveFovMatrix(fov, aspectRatio, nearClip, farClip));
 			}
 #endif
 		}

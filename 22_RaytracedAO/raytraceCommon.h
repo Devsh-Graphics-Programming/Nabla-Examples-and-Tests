@@ -38,15 +38,17 @@ CONCLUSION:
 struct SLight
 {
 #ifdef __cplusplus
-	SLight() : obb() {}
+	SLight() : obb(1.f) {}
 	SLight(const SLight& other) : obb(other.obb) {}
-	SLight(const nbl::core::aabbox3df& bbox, const nbl::core::matrix3x4SIMD& tform) : SLight()
+	SLight(const nbl::hlsl::shapes::AABB<3>& bbox, const nbl::hlsl::float32_t3x4& tform) : SLight()
 	{
-		auto extent = bbox.getExtent();
-		obb.setScale(nbl::core::vectorSIMDf(extent.X, extent.Y, extent.Z));
-		obb.setTranslation(nbl::core::vectorSIMDf(bbox.MinEdge.X, bbox.MinEdge.Y, bbox.MinEdge.Z));
+		const auto extent = bbox.getExtent();
+		obb[0][0] = extent.x;
+		obb[1][1] = extent.y;
+		obb[2][2] = extent.z;
+		nbl::hlsl::math::linalg::setTranslation(obb, bbox.minVx);
 
-		obb = nbl::core::concatenateBFollowedByA(tform, obb);
+		obb = nbl::hlsl::math::linalg::promoted_mul(tform, obb);
 	}
 
 	inline SLight& operator=(SLight&& other) noexcept
@@ -57,24 +59,26 @@ struct SLight
 	}
 
 	// also known as an upper bound on lumens put into the scene
-	inline float computeLuma(const nbl::core::vectorSIMDf& radiance) const
+	inline float computeLuma(const nbl::hlsl::float32_t3& radiance) const
 	{
-		const nbl::core::vectorSIMDf rec709LumaCoeffs(0.2126f, 0.7152f, 0.0722f, 0.f);
-		return nbl::core::dot(radiance, rec709LumaCoeffs).x;
+		const nbl::hlsl::float32_t3 rec709LumaCoeffs(0.2126f, 0.7152f, 0.0722f);
+		return nbl::hlsl::dot(radiance, rec709LumaCoeffs);
 	}
 	// also known as an upper bound on lumens put into the scene
 	inline float computeFluxBound(const float luma) const
 	{
-		const auto unitHemisphereArea = 2.f * nbl::core::PI<float>();
+		const auto unitHemisphereArea = 2.f * nbl::hlsl::numbers::pi<float>;
 
-		const auto unitBoxScale = obb.getScale();
+		const auto axes = nbl::hlsl::transpose(obb);
+		const nbl::hlsl::float32_t3 unitBoxScale(nbl::hlsl::length(axes[0]), nbl::hlsl::length(axes[1]), nbl::hlsl::length(axes[2]));
 		const float obbArea = 2.f * (unitBoxScale.x * unitBoxScale.y + unitBoxScale.x * unitBoxScale.z + unitBoxScale.y * unitBoxScale.z);
 
 		return luma * unitHemisphereArea * obbArea;
 	}
-#endif
-
+	nbl::hlsl::float32_t3x4 obb;
+#else
 	mat4x3 obb; // needs row_major qualifier
+#endif
 	/** TODO new and improved
 	mat2x3 obb_base;
 	uvec2 radianceRemainder;

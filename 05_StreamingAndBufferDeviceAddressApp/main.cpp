@@ -148,7 +148,7 @@ class StreamingAndBufferDeviceAddressApp final : public application_templates::M
 			// there is also a requirement to bind buffers at offsets which have a certain alignment. Memory binding to Buffers and Images also has those.
 			// We'll align to max of coherent atom size even if the memory is coherent,
 			// and we also need to take into account BDA shader loads need to be aligned to the type being loaded.
-			m_alignment = core::max(deviceLimits.nonCoherentAtomSize,alignof(float));
+			m_alignment = hlsl::max<uint32_t>(deviceLimits.nonCoherentAtomSize,alignof(float));
 
 			// We'll allow subsequent iterations to overlap each other on the GPU, the only limiting factors are
 			// the amount of memory in the streaming buffers and the number of commandpools we can use simultaenously.

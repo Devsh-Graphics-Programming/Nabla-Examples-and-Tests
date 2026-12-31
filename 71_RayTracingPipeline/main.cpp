@@ -482,7 +482,7 @@ public:
 				ImGuiIO& io = ImGui::GetIO();
 
 				m_cameraProjection = hlsl::math::thin_lens::rhPerspectiveFovMatrix(
-					core::radians(m_cameraSetting.fov),
+					hlsl::radians(m_cameraSetting.fov),
 					io.DisplaySize.x / io.DisplaySize.y,
 					m_cameraSetting.zNear,
 					m_cameraSetting.zFar);
@@ -541,9 +541,9 @@ public:
 
 		// Set Camera
 		{
-			core::vectorSIMDf cameraPosition(0, 5, -10);
+			hlsl::float32_t3 cameraPosition(0, 5, -10);
 			hlsl::float32_t4x4 proj = hlsl::math::thin_lens::rhPerspectiveFovMatrix(
-				core::radians(60.0f),
+				hlsl::radians(60.0f),
 				float(WIN_W / WIN_H),
 				0.01f,
 				500.0f
@@ -595,7 +595,7 @@ public:
 	inline void workLoopBody() override
 	{
 		// framesInFlight: ensuring safe execution of command buffers and acquires, `framesInFlight` only affect semaphore waits, don't use this to index your resources because it can change with swapchain recreation.
-		const uint32_t framesInFlight = core::min(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
+		const uint32_t framesInFlight = hlsl::min<uint32_t>(MaxFramesInFlight, m_surface->getMaxAcquiresInFlight());
 		// We block for semaphores for 2 reasons here:
 		  // A) Resource: Can't use resource like a command buffer BEFORE previous use is finished! [MaxFramesInFlight]
 		  // B) Acquire: Can't have more acquires in flight than a certain threshold returned by swapchain or your surface helper class. [MaxAcquiresInFlight]
@@ -671,9 +671,7 @@ public:
 			pc.proceduralGeomInfoBuffer = m_proceduralGeomInfoBuffer->getDeviceAddress();
 			pc.triangleGeomInfoBuffer = m_triangleGeomInfoBuffer->getDeviceAddress();
 			pc.frameCounter = m_frameAccumulationCounter;
-			const auto camPos64 = m_camera->getGimbal().getPosition();
-			const core::vector3df camPos(static_cast<float>(camPos64.x), static_cast<float>(camPos64.y), static_cast<float>(camPos64.z));
-			pc.camPos = { camPos.X, camPos.Y, camPos.Z };
+			pc.camPos = hlsl::float32_t3(m_camera->getGimbal().getPosition());
 			pc.invMVP = invModelViewProjectionMatrix;
 
 			cmdbuf->bindRayTracingPipeline(m_rayTracingPipeline.get());
@@ -1071,7 +1069,7 @@ private:
 				return transform;
 			};
 
-		const auto planeRotation = hlsl::math::quaternion<hlsl::float32_t>::createFromAxisAngle(hlsl::float32_t3(1.f, 0.f, 0.f), core::radians(-90.0f));
+		const auto planeRotation = hlsl::math::quaternion<hlsl::float32_t>::createFromAxisAngle(hlsl::float32_t3(1.f, 0.f, 0.f), hlsl::radians(-90.0f));
 		hlsl::float32_t3x4 planeTransform = hlsl::math::linalg::promote_affine<3, 4, 3, 3>(hlsl::_static_cast<hlsl::float32_t3x3>(planeRotation));
 
 		// triangles geometries
@@ -1142,10 +1140,7 @@ private:
 			proceduralGeoms.push_back(sphere);
 			const auto sphereMin = sphere.center - sphere.radius;
 			const auto sphereMax = sphere.center + sphere.radius;
-			proceduralGeometries[i] = {
-				vector3d(sphereMin.x, sphereMin.y, sphereMin.z),
-				vector3d(sphereMax.x, sphereMax.y, sphereMax.z)
-			};
+			proceduralGeometries[i] = Aabb{ sphereMin, sphereMax };
 		}
 
 		{

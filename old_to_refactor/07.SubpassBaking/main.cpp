@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cstdio>
 #include <nabla.h>
+#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "CCamera.hpp"
 #include "../common/CommonAPI.h"
@@ -335,9 +336,9 @@ int main(int argc, char** argv)
     CommonAPI::InputSystem::ChannelReader<ui::IMouseEventChannel> mouse;
     CommonAPI::InputSystem::ChannelReader<ui::IKeyboardEventChannel> keyboard;
 
-    core::vectorSIMDf cameraPosition(0, 5, -10);
-    matrix4SIMD projectionMatrix = matrix4SIMD::buildProjectionMatrixPerspectiveFovLH(core::radians(60), float(WIN_W) / WIN_H, 2.f, 4000.f);
-    Camera camera = Camera(cameraPosition, core::vectorSIMDf(0, 0, 0), projectionMatrix, 10.f, 1.f);
+    hlsl::float32_t3 cameraPosition(0, 5, -10);
+    hlsl::float32_t4x4 projectionMatrix = hlsl::math::thin_lens::lhPerspectiveFovMatrix(1.f /* core::radians(60) truncated to 1 */, float(WIN_W) / WIN_H, 2.f, 4000.f);
+    Camera camera = Camera(cameraPosition, hlsl::float32_t3(0, 0, 0), projectionMatrix, 10.f, 1.f);
     
     video::CDumbPresentationOracle oracle;
     oracle.reportBeginFrameRecord();
@@ -404,17 +405,17 @@ int main(int argc, char** argv)
                     {
                         case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_PROJ:
                         {
-                            memcpy(uboData.data()+shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewProjectionMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                            memcpy(uboData.data()+shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewProjectionMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                         } break;
                     
                         case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW:
                         {
-                            memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                            memcpy(uboData.data() + shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                         } break;
                     
                         case asset::IRenderpassIndependentPipelineMetadata::ECSI_WORLD_VIEW_INVERSE_TRANSPOSE:
                         {
-                            memcpy(uboData.data()+shdrIn.descriptorSection.uniformBufferObject.relByteoffset, viewMatrix.pointer(), shdrIn.descriptorSection.uniformBufferObject.bytesize);
+                            memcpy(uboData.data()+shdrIn.descriptorSection.uniformBufferObject.relByteoffset, &viewMatrix[0][0], shdrIn.descriptorSection.uniformBufferObject.bytesize);
                         } break;
                     }
                 }
