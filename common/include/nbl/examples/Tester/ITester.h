@@ -421,7 +421,10 @@ class ITester
    template<typename T>
    bool compareTestValues(const T& lhs, const T& rhs, const float64_t maxRelativeDifference, const float64_t maxAbsoluteDifference)
    {
-      return lhs == rhs;
+      if constexpr (hlsl::concepts::Vector<T>)
+         return hlsl::all(lhs == rhs);
+      else
+         return lhs == rhs;
    }
 
    // `approx::absRelEqual` follows IEEE and never matches NaN, but the expected and tested values producing NaN for the same input is a match

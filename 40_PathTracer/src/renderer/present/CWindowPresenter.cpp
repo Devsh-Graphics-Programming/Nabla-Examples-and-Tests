@@ -228,7 +228,7 @@ auto CWindowPresenter::acquire_impl(const CSession* session, ISemaphore::SWaitIn
 	// handle session resolution change
 	auto& winMgr = m_creation.winMgr;
 	auto* const window = m_construction.window;
-	if (const uint16_t2 currentResolution={window->getWidth(),window->getHeight()}; currentResolution!=targetResolution)
+	if (const uint16_t2 currentResolution={window->getWidth(),window->getHeight()}; hlsl::any(currentResolution!=targetResolution))
 	{
 		if (!winMgr->setWindowSize(window,targetResolution.x,targetResolution.y))
 			return expectedPresent;

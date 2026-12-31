@@ -376,7 +376,7 @@ struct TestReciprocity : TestBxDF<BxDF>
 
         float32_t3 a = Li.value() / absNdotL;
         float32_t3 b = recLi.value() / hlsl::abs(rec_s.getNdotL());
-        if (!(a == b))  // avoid division by 0
+        if (hlsl::any(a != b))  // avoid division by 0
             if (!approx::absRelEqual<float32_t3>(a, b, 1.25e-2f, 1.25e-2f))
             {
 #ifndef __HLSL_VERSION

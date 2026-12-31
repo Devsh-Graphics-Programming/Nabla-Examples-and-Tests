@@ -151,7 +151,11 @@ struct Light
 
 
 #ifndef __HLSL_VERSION
-    bool operator==(const Light&) const = default;
+    bool operator==(const Light& rhs) const
+    {
+        return nbl::hlsl::all(direction == rhs.direction) && nbl::hlsl::all(position == rhs.position) &&
+            outerCutoff == rhs.outerCutoff && type == rhs.type;
+    }
 #endif
 
 };

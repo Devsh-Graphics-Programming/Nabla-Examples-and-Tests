@@ -1829,7 +1829,7 @@ bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, c
 	// raster jittered frame
 	{
 		const auto projMat = camera->getProjectionMatrix();
-		const bool isOrtho = projMat[3] == hlsl::float32_t4(0.f, 0.f, 0.f, 1.f);
+		const bool isOrtho = hlsl::all(projMat[3] == hlsl::float32_t4(0.f, 0.f, 0.f, 1.f));
 		// jitter with AA AntiAliasingSequence
 		const auto modifiedProj = [&](uint32_t frameID)
 		{

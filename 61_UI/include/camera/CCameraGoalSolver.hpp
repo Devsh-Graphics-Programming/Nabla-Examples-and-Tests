@@ -288,8 +288,8 @@ inline CCameraGoalSolver::SApplyResult CCameraGoalSolver::applyDetailed(ICamera*
                 }
                 else
                 {
-                    absoluteChanged = afterState.target != beforeTarget;
-                    exact = exact && afterState.target == canonicalTarget.targetPosition;
+                    absoluteChanged = hlsl::any(afterState.target != beforeTarget);
+                    exact = exact && hlsl::all(afterState.target == canonicalTarget.targetPosition);
                 }
             }
         }

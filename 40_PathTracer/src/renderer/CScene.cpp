@@ -33,7 +33,7 @@ smart_refctd_ptr<CSession> CScene::createSession(const CSession::SCreationParams
 	const uint16_t2 renderSize(constants.width,constants.height);
 	assert(all(params.cropOffsets<renderSize));
 	assert(all(params.cropOffsets+params.cropResolution<=renderSize));
-	assert(params.type!=CSession::sensor_type_e::Env || params.cropResolution==renderSize);
+	assert(params.type!=CSession::sensor_type_e::Env || hlsl::all(params.cropResolution==renderSize));
 
 	// fill uniforms
 	{
