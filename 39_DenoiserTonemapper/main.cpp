@@ -6,7 +6,7 @@
 #include "nbl/builtin/hlsl/limits.hlsl"
 #include <iostream>
 #include <cstdio>
-#include "nabla.h"
+#include <nabla.h>
 
 #include "CommandLineHandler.hpp"
 #include "nbl/asset/filters/dithering/CPrecomputedDither.h"
@@ -200,7 +200,7 @@ layout(set=0, binding=0) uniform sampler2D inputImage;
 #include "nbl/builtin/glsl/ext/FFT/parameters_struct.glsl"
 #include "nbl/builtin/glsl/ext/FFT/parameters.glsl"
 
-#include "nbl/builtin/glsl/math/complex.glsl"
+#include <nbl/builtin/glsl/math/complex.glsl>
 nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(in ivec3 coordinate, in uint channel) 
 {
 	const vec2 inputSize = vec2(nbl_glsl_ext_FFT_Parameters_t_getDimensions().xy);
@@ -221,7 +221,7 @@ layout(local_size_x=_NBL_GLSL_WORKGROUP_SIZE_, local_size_y=1, local_size_z=1) i
 
 // kinda bad overdeclaration but oh well
 #define _NBL_GLSL_EXT_FFT_MAX_DIM_SIZE_ 16384
-#include "nbl/builtin/glsl/ext/FFT/types.glsl"
+#include <nbl/builtin/glsl/ext/FFT/types.glsl>
 
 layout(set=0, binding=1) readonly restrict buffer InputBuffer
 {
@@ -241,7 +241,7 @@ layout(set=0, binding=2) writeonly restrict buffer OutputBuffer
 #version 450 core
 layout(local_size_x=16, local_size_y=16, local_size_z=1) in;
 
-#include "nbl/builtin/glsl/ext/FFT/types.glsl"
+#include <nbl/builtin/glsl/ext/FFT/types.glsl>
 
 layout(set=0, binding=2) readonly restrict buffer InputBuffer
 {
@@ -256,7 +256,7 @@ layout(push_constant) uniform PushConstants
 	float bloomIntensity;
 } pc;
 
-#include "nbl/builtin/glsl/colorspace/encodeCIEXYZ.glsl"
+#include <nbl/builtin/glsl/colorspace/encodeCIEXYZ.glsl>
 
 void main()
 {
@@ -421,7 +421,7 @@ layout(binding = 1, std430) restrict buffer NoisyImageInputBufferAndSpectrumOutp
 
 
 
-#include "nbl/builtin/glsl/math/complex.glsl"
+#include <nbl/builtin/glsl/math/complex.glsl>
 nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channel);
 #define _NBL_GLSL_EXT_FFT_GET_PADDED_DATA_DEFINED_
 
@@ -533,7 +533,7 @@ layout(binding = 1, std430) restrict buffer SpectrumBuffer
 layout(binding=4) uniform sampler2D NormalizedKernel[3];
 
 
-#include "nbl/builtin/glsl/math/complex.glsl"
+#include <nbl/builtin/glsl/math/complex.glsl>
 
 
 uvec3 nbl_glsl_ext_FFT_Parameters_t_getDimensions()
@@ -666,7 +666,7 @@ layout(binding = 3, std430) restrict readonly buffer IntensityBuffer
 };
 
 
-#include "nbl/builtin/glsl/math/complex.glsl"
+#include <nbl/builtin/glsl/math/complex.glsl>
 nbl_glsl_complex nbl_glsl_ext_FFT_getPaddedData(ivec3 coordinate, in uint channel);
 #define _NBL_GLSL_EXT_FFT_GET_PADDED_DATA_DEFINED_
 

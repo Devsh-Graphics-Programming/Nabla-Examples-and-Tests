@@ -5,8 +5,8 @@
 #define _NBL_STATIC_LIB_
 #include <iostream>
 #include <cstdio>
-#include "nbl/video/utilities/IGPUVirtualTexture.h"
-#include "nabla.h"
+#include <nbl/video/utilities/IGPUVirtualTexture.h>
+#include <nabla.h>
 #include "nbl/builtin/hlsl/math/linalg/transform.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
@@ -20,7 +20,7 @@ using namespace core;
 constexpr const char* SHADER_OVERRIDES = //also turns off set3 bindings (textures) because they're not needed anymore as we're using VT
 R"(
 #ifndef _NO_UV
-    #include "nbl/builtin/glsl/virtual_texturing/extensions.glsl"
+    #include <nbl/builtin/glsl/virtual_texturing/extensions.glsl>
 
     #define _NBL_VT_DESCRIPTOR_SET 0
     #define _NBL_VT_PAGE_TABLE_BINDING 0
@@ -36,7 +36,7 @@ R"(
     #define _NBL_VT_UINT_VIEWS_BINDING 3
     #define _NBL_VT_UINT_VIEWS_COUNT 0
     #define _NBL_VT_UINT_VIEWS
-    #include "nbl/builtin/glsl/virtual_texturing/descriptors.glsl"
+    #include <nbl/builtin/glsl/virtual_texturing/descriptors.glsl>
 
     layout (set = 2, binding = 0, std430) restrict readonly buffer PrecomputedStuffSSBO
     {
@@ -70,7 +70,7 @@ layout (push_constant) uniform Block {
 } PC;
 #define _NBL_FRAG_PUSH_CONSTANTS_DEFINED_
 
-#include "nbl/builtin/glsl/loader/mtl/common.glsl"
+#include <nbl/builtin/glsl/loader/mtl/common.glsl>
 nbl_glsl_MTLMaterialParameters nbl_glsl_getMaterialParameters() // this function is for MTL's shader only
 {
     MaterialParams params = PC.params;

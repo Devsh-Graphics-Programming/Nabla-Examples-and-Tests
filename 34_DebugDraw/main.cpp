@@ -3,7 +3,7 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #include "common.hpp"
-#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
 
 class DebugDrawSampleApp final : public SimpleWindowedApplication, public BuiltinResourcesApplication
 {

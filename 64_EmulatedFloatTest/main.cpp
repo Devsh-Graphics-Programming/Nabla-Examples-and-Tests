@@ -5,7 +5,7 @@
 
 #include "nbl/examples/examples.hpp"
 
-#include "nabla.h"
+#include <nabla.h>
 #include <iostream>
 #include <cstdio>
 #include <assert.h>
@@ -15,7 +15,7 @@
 #include "app_resources/benchmark/common.hlsl"
 #include "nbl/builtin/hlsl/ieee754.hlsl"
 
-#include "nbl/builtin/hlsl/math/quadrature/gauss_legendre/gauss_legendre.hlsl"
+#include <nbl\builtin\hlsl\math\quadrature\gauss_legendre\gauss_legendre.hlsl>
 
 
 using namespace nbl::core;

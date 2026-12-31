@@ -3,7 +3,7 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include "nabla.h"
+#include <nabla.h>
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 

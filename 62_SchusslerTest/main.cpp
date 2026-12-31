@@ -5,10 +5,10 @@
 #define _NBL_STATIC_LIB_
 #include <cstdio>
 #include <iostream>
-#include "nabla.h"
+#include <nabla.h>
 
 #include "nbl/asset/utils/CGeometryCreator.h"
-#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
 #include "nbl/ext/Cameras/CCameraMathUtilities.hpp"
 #include "nbl/ext/Cameras/CFPSCamera.hpp"
 #include "../common/CommonAPI.h"

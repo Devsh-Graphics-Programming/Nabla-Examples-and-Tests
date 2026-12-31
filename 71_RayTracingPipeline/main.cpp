@@ -9,10 +9,10 @@
 #include "nbl/builtin/hlsl/indirect_commands.hlsl"
 
 #include "nbl/examples/common/BuiltinResourcesApplication.hpp"
-#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
-#include "nbl/builtin/hlsl/math/linalg/transform.hlsl"
-#include "nbl/builtin/hlsl/math/quaternions.hlsl"
-#include "nbl/system/to_string.h"
+#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
+#include <nbl/builtin/hlsl/math/linalg/transform.hlsl>
+#include <nbl/builtin/hlsl/math/quaternions.hlsl>
+#include <nbl/system/to_string.h>
 
 class RaytracingPipelineApp final : public SimpleWindowedApplication, public BuiltinResourcesApplication
 {

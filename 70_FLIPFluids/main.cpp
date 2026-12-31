@@ -11,7 +11,7 @@
 // TODO: why is it not in nabla.h ?
 #include "nbl/asset/metadata/CHLSLMetadata.h"
 #include "nbl/ext/Cameras/CFPSCamera.hpp"
-#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
+#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl>
 
 using namespace nbl;
 using namespace nbl::core;

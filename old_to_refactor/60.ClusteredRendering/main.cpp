@@ -1,5 +1,5 @@
 #define _NBL_STATIC_LIB
-#include "nabla.h"
+#include <nabla.h>
 #include "nbl/builtin/hlsl/format/shared_exp.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"

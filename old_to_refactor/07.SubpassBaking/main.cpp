@@ -5,7 +5,7 @@
 #define _NBL_STATIC_LIB_
 #include <iostream>
 #include <cstdio>
-#include "nabla.h"
+#include <nabla.h>
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 
 #include "CCamera.hpp"

@@ -7,9 +7,9 @@
 #include "nbl/this_example/builtin/build/spirv/keys.hpp" // this is for the shader keys embedded in this application for asset manager to find them
 #include "nbl/ext/FullScreenTriangle/FullScreenTriangle.h"
 #include "nbl/examples/common/BuiltinResourcesApplication.hpp"
-#include "nbl/builtin/hlsl/math/linalg/transform.hlsl" // math
-#include "nbl/builtin/hlsl/math/quaternions.hlsl" // math
-#include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl" // for perspective matrix utils
+#include <nbl/builtin/hlsl/math/linalg/transform.hlsl> // math
+#include <nbl/builtin/hlsl/math/quaternions.hlsl> // math
+#include <nbl/builtin/hlsl/math/thin_lens_projection.hlsl> // for perspective matrix utils
 
 // Build command:
 // cmake -S C:/work/Nabla -B C:/work/Nabla/build -D_NBL_JOBS_AMOUNT_=2 -DNBL_MEMORY_CONSUMPTION_CHECK_SKIP=ON -DNBL_UPDATE_GIT_SUBMODULE=OFF -DNBL_BUILD_EXAMPLES=ON -DNBL_BUILD_IMGUI=ON

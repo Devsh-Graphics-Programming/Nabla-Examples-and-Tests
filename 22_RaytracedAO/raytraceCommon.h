@@ -87,5 +87,5 @@ struct SLight
 	**/
 };
 
-#include "nbl/builtin/glsl/re_weighted_monte_carlo/reweighting.glsl"
+#include <nbl/builtin/glsl/re_weighted_monte_carlo/reweighting.glsl>
 #endif

@@ -3,7 +3,7 @@
 // For conditions of distribution and use, see copyright notice in nabla.h
 
 #define _NBL_STATIC_LIB_
-#include "nabla.h"
+#include <nabla.h>
 #include "nbl/builtin/hlsl/shapes/aabb.hlsl"
 #include "nbl/builtin/hlsl/math/thin_lens_projection.hlsl"
 #include "nbl/builtin/hlsl/math/linalg/fast_affine.hlsl"
@@ -27,8 +27,8 @@ constexpr const char* GLSL_COMPUTE_LIGHTING =
 R"(
 #define _NBL_COMPUTE_LIGHTING_DEFINED_
 
-#include "nbl/builtin/glsl/format/decode.glsl"
-#include "nbl/builtin/glsl/random/xoroshiro.glsl"
+#include <nbl/builtin/glsl/format/decode.glsl>
+#include <nbl/builtin/glsl/random/xoroshiro.glsl>
 
 struct SLight
 {

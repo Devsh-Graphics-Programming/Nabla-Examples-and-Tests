@@ -1745,7 +1745,7 @@ void Renderer::denoiseCubemapFaces(
 }
 
 // one day it will just work like that
-//#include "nbl/builtin/glsl/sampling/box_muller_transform.glsl"
+//#include <nbl/builtin/glsl/sampling/box_muller_transform.glsl>
 
 bool Renderer::render(nbl::ITimer* timer, const float kappa, const float Emin, const bool transformNormals, const bool beauty)
 {

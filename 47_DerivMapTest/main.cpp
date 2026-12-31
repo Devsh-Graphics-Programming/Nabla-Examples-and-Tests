@@ -5,13 +5,13 @@
 #define _NBL_STATIC_LIB_
 #include <iostream>
 #include <cstdio>
-#include "nabla.h"
+#include <nabla.h>
 
-#include "nbl/asset/filters/kernels/CGaussianImageFilterKernel.h"
-#include "nbl/asset/filters/kernels/CDerivativeImageFilterKernel.h"
-#include "nbl/asset/filters/kernels/CBoxImageFilterKernel.h"
-#include "nbl/asset/filters/kernels/CChannelIndependentImageFilterKernel.h"
-#include "nbl/asset/filters/CMipMapGenerationImageFilter.h"
+#include <nbl/asset/filters/kernels/CGaussianImageFilterKernel.h>
+#include <nbl/asset/filters/kernels/CDerivativeImageFilterKernel.h>
+#include <nbl/asset/filters/kernels/CBoxImageFilterKernel.h>
+#include <nbl/asset/filters/kernels/CChannelIndependentImageFilterKernel.h>
+#include <nbl/asset/filters/CMipMapGenerationImageFilter.h>
 
 #include "../common/CommonAPI.h"
 #include "nbl/ext/ScreenShot/ScreenShot.h"
