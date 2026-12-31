@@ -143,7 +143,7 @@ static core::smart_refctd_ptr<asset::ICPUImage> createDerivMapFromHeightMap(asse
 
 #define DERIV_MAP_FLOAT32
 	auto getRGformat = [](asset::E_FORMAT f) -> asset::E_FORMAT {
-		const uint32_t bytesPerChannel = (getBytesPerPixel(f) * core::rational(1, getFormatChannelCount(f))).getIntegerApprox();
+		const uint32_t bytesPerChannel = (getBytesPerPixel(f) * hlsl::rational(1, getFormatChannelCount(f))).getIntegerApprox();
 		switch (bytesPerChannel)
 		{
 		case 1u:
